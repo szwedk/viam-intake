@@ -176,6 +176,34 @@ class DashboardTests(unittest.TestCase):
         self.request("/api/unknown", {}, status=404)
         self.remote.assert_not_called()
 
+    def test_cable_pair_only_does_not_queue_or_overwrite_a_claim(self):
+        profile = self.request("/api/me", {})["profile"]
+        self.request("/api/profile", dict(profile, key=self.key.name, user=FORM["user"]))
+        fields = dict(model="G1-D", pair=True)
+        info = dict(INFO, configured=False, has_viam=True, identity_source="jetson-serial",
+                    nm_version="1.22.10", wifi=[dict(INFO["wifi"][0], ap=False)],
+                    links=[dict(kind="ethernet", mac="02:00:00:00:00:04")])
+        with patch.object(station, "trusted_cable_key", return_value=PIN):
+            self.remote.return_value = dict(info, configured=True)
+            self.request("/api/cable", fields, status=409)
+            self.assertFalse((self.root / "paired").exists())
+            self.remote.return_value = info
+            result = self.request("/api/cable", fields)
+        self.assertEqual(result["id"], INFO["device_id"])
+        station.private(self.root / "paired" / (result["id"] + ".json"))
+        self.assertEqual(app.job_labels(self.root), [])
+        self.assertTrue(all(call.kwargs == {"probe": True} for call in self.remote.call_args_list))
+
+    def test_interactive_staging_failure_never_goes_to_background_worker(self):
+        job = manifest_job(identity=str(self.key))
+        with patch.object(station, "take_job", side_effect=station.Offline):
+            with self.assertRaisesRegex(station.Rejected, "held"):
+                self.console.stage_bundle(job, self.session)
+        self.assertEqual(list((self.root / "inbox").iterdir()), [])
+        self.assertEqual(app.job_labels(self.root)[0]["status"], "Held")
+        with self.assertRaisesRegex(station.Rejected, "Duplicate"):
+            self.console.stage_bundle(job, self.session)
+
     def test_cable_requires_profile_pin_and_one_fresh_hardware_identity(self):
         path, fields = "/api/cable", {"model": "G1-D"}
         self.request(path, fields, headers={"X-Intake-Session": None}, status=403)

@@ -27,7 +27,7 @@ WEB = BASE / 'web'
 OFFLINE = BASE / 'dist' / receive_g1.BUNDLE
 ONLINE = BASE / 'dist/RoboStore-Viam.pyz'
 PORT = 8731
-VERSION = '1.1.0'
+VERSION = '1.2.0'
 MIME = {'.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
         '.woff2': 'font/woff2', '.css': 'text/css', '.html': 'text/html',
         '.js': 'application/javascript', '.txt': 'text/plain'}
@@ -98,7 +98,7 @@ def import_job(raw, defaults):
     return job
 
 
-def publish_batch(root, jobs):
+def publish_batch(root, jobs, *, destination='inbox'):
     """Validate all reservations while both the login agent and app worker are excluded."""
     serials = {p.stem.casefold() for p in (root/'cards').glob('*.html')}
     devices, pins = set(), set()
@@ -123,7 +123,7 @@ def publish_batch(root, jobs):
         data = json.dumps(job, indent=2) + '\n'
         if len(data.encode()) > 16384:
             raise station.Rejected('Approval exceeds the station record limit.')
-        pending[root/'inbox'/(job['serial']+'.json')] = data
+        pending[root/destination/(job['serial']+'.json')] = data
     created = []
     try:
         for path, data in pending.items():
@@ -168,6 +168,14 @@ def safe_card(root, serial):
 
 
 
+def pairing_radios(info):
+    # Existing-network setup does not require access-point mode.
+    return [radio for radio in info.get('wifi', []) if isinstance(radio, dict)
+            and radio.get('state') in ('connected', 'disconnected')
+            and isinstance(radio.get('interface'), str)
+            and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}', radio['interface'])]
+
+
 class Console:
     def __init__(self, root):
         from accounts import Accounts
@@ -181,6 +189,7 @@ class Console:
         self.wake = threading.Event()
         self.stopping = threading.Event()
         self.worker_thread = None
+        self.delivery = threading.Lock()
         self.active = False
         self.fault = False
 
@@ -216,8 +225,31 @@ class Console:
             self.wake.set()
             return {'queued': [job['serial'] for job in jobs]}
 
+    def stage_bundle(self, job, token):
+        """Reserve the unit for this request and wait for the verified handoff card."""
+        station.validate(job)
+        with (self.root/'.lock').open('a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise station.Rejected('Station busy. Retry when the current check finishes.') from None
+            with self.accounts.lock, self.lock:
+                self.accounts.authorize(token)
+                publish_batch(self.root, [job], destination='held')
+                # An interrupted interactive delivery must never be retried by a background worker.
+                name = job['serial'] + '.json'
+                reserved = self.root/'held'/name
+            try:
+                return station.take_job(self.root, reserved, self.offline)
+            except (station.Rejected, station.Offline, OSError, ValueError, RecursionError) as exc:
+                reason = str(exc) if isinstance(exc, station.Rejected) else 'Staging not confirmed. Check the computer.'
+                with contextlib.suppress(OSError):
+                    station.publish(reserved.with_suffix('.reason.txt'), reason + '\n')
+                raise station.Rejected('Installation held for review. ' + reason) from None
+
     def cable(self, fields, token):
-        if set(fields) != {'model'} or fields['model'] not in ('G1 EDU', 'G1-D'):
+        pair = set(fields) == {'model', 'pair'} and fields['pair'] is True
+        if (not pair and set(fields) != {'model'}) or fields['model'] not in ('G1 EDU', 'G1-D'):
             raise station.Rejected('Select the physical G1-D or G1 EDU label.')
         defaults = self.accounts.profile(token)['profile']
         if not defaults.get('key') or not defaults.get('user'):
@@ -227,19 +259,32 @@ class Console:
         target = station.validate(dict(host=host, user=defaults['user'], host_key=pin,
                                   identity=str(Path.home()/'.ssh'/defaults['key'])), probe=True)
         info = station.run_remote(target, self.online, probe=True)
-        radios = receive_g1.eligible(info)
-        if info.get('has_viam') is not False or len(radios) != 1 or info.get('identity_source') != 'jetson-serial':
-            raise station.Rejected('Expected a fresh Jetson PC2 with a hardware ID and one eligible radio.')
+        radios = pairing_radios(info) if pair else receive_g1.eligible(info)
+        if ((not pair and info.get('has_viam') is not False) or len(radios) != 1
+                or info.get('identity_source') != 'jetson-serial'):
+            raise station.Rejected('Expected an eligible Jetson PC2 with a hardware ID and one managed radio.')
         device = info['device_id']
         job = dict(target, model=fields['model'], profile='unitree-dev', serial='ID-' + device.upper(),
                    interface=radios[0]['interface'], device_id=device)
         station.validate(job)
+        if pair:
+            return self.pair(job, info, token)
         import intake
         try:
             intake.validate(job, info)
         except ValueError as error:
             raise station.Rejected(str(error)) from None
         return self.import_jobs({'jobs': [job]}, token)
+
+    def pair(self, job, info, token):
+        import devices
+        with self.accounts.lock, self.lock:
+            self.accounts.authorize(token)
+            try:
+                devices.remember(self.root, job, info)
+            except ValueError as error:
+                raise station.Rejected(str(error)) from None
+        return dict(id=job['device_id'], message='Paired ' + job['model'] + ' with this station. No software installed.')
 
     def probe(self, fields, token, *, pair=False):
         # Never accept user-selected program paths or a key upload through HTTP.
@@ -257,19 +302,12 @@ class Console:
             raise station.Rejected('Check the model name.')
         info = station.run_remote(job, self.online, probe=True)
         if pair:
-            import devices
-            options = receive_g1.eligible(info)
+            options = pairing_radios(info)
             if len(options) != 1:
                 raise station.Rejected('Pairing needs one eligible Wi-Fi adapter. Review this computer locally.')
             job.update(profile=fields['profile'], model=fields['model'], device_id=info['device_id'],
                        serial=serial or ('ID-' + info['device_id'].upper()), interface=options[0]['interface'])
-            with self.accounts.lock, self.lock:
-                self.accounts.authorize(token)
-                try:
-                    devices.remember(self.root, job, info)
-                except ValueError as error:
-                    raise station.Rejected(str(error)) from None
-            return {'message': 'Paired ' + job['model'] + ' with this station. No software installed.'}
+            return self.pair(job, info, token)
         if info.get('has_viam') is not False:
             raise station.Rejected('Existing or uncertain Viam state. Review this computer locally.')
         options = receive_g1.eligible(info)
@@ -412,6 +450,14 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == '/api/device':
                 import devices
                 result = devices.act(c, fields, token)
+            elif self.path == '/api/send':
+                import devices
+                if not c.delivery.acquire(blocking=False):
+                    raise station.Rejected('Wait for the current transfer to finish.')
+                try:
+                    result = devices.send(c, fields, token)
+                finally:
+                    c.delivery.release()
             elif self.path == '/api/pair':
                 result = c.probe(fields, token, pair=True)
             elif self.path == '/api/probe':
@@ -421,7 +467,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == '/api/card':
                 result = {'html':safe_card(c.root, fields['serial'])}
             elif self.path == '/api/quit':
-                if c.active:
+                if c.active or c.delivery.locked():
                     raise station.Rejected('Wait for the current intake to finish.')
                 c.stopping.set()
                 c.wake.set()

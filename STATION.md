@@ -1,6 +1,6 @@
-# Receiving station · 1.1.0
+# Receiving station · 1.2.0
 
-Use the local queue when a supplier or your IT team has already authorized SSH access to each development computer. Start at **Connected robots**. For one qualified G1-D or G1 EDU with direct Ethernet and a verified host key, use [Receive by cable](G1.md#receive-by-cable). For authorized PC2 console access, use [Robot-Setup.zip](HANDOFF.md#receive-one-robot).
+Use the local queue when a supplier or your IT team has already authorized SSH access to each development computer. Start at **Connected robots**. For one qualified G1-D or G1 EDU with direct Ethernet and a verified host key, use [Connect by cable](G1.md#receive-by-cable). For authorized PC2 console access, use [Robot-Setup.zip](HANDOFF.md#receive-one-robot).
 
 ## Import pre-approved inventory
 

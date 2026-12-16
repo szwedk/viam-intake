@@ -7,7 +7,7 @@ const auth = byId('authForm'), ssh = byId('sshForm'), approve = byId('approveFor
 const field = (form, name) => form.elements.namedItem(name);
 const values = form => Object.fromEntries(new FormData(form));
 let mode, profile, check, polling, busy = false, requestId = 0;
-let pendingImport = null, queuedRefresh = false, returnToCable = false;
+let pendingImport = null, queuedRefresh = false, returnToCable = false, pairedDevice = '';
 let deviceTimer, deviceRequest = null, lastDevices = '', devicesChanged = false;
 let token = sessionStorage.getItem('intake') || '';
 let bootstrap = location.hash.slice(1) || sessionStorage.getItem('setup') || '';
@@ -40,6 +40,7 @@ function clearSession() {
   token = bootstrap = '';
   profile = check = null;
   returnToCable = false;
+  pairedDevice = '';
   pendingImport = null;
   byId('manifestFile').value = '';
   for (const id of ['moreOptions','autoSteps']) byId(id).open = false;
@@ -142,21 +143,223 @@ function stopDevices() {
   deviceRequest = null;
   devicesChanged = false;
   lastDevices = '';
+  softwareState.clear();
   put('deviceList', '');
   put('deviceScan', '');
   show('deviceEmpty', false);
   for (const id of ['deviceError','deviceActionError','deviceNote','deviceNotice']) errorAt(id);
   setDeviceBusy(false);
 }
+const softwareState = new Map();
 function setDeviceBusy(pending) {
   byId('refreshDevices').disabled = pending;
   byId('deviceList').setAttribute('aria-busy', String(pending));
-  for (const button of byId('deviceList').querySelectorAll('button')) button.disabled = pending;
+  for (const button of byId('deviceList').querySelectorAll('button')) {
+    button.disabled = pending || button.dataset.locked === 'true';
+  }
 }
+
+function icon(kind) {
+  const paths = {
+    agent:'M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM9 2v3m6-3v3m-6 14v3m6-3v3M1 9h3m-3 6h3m16-6h3m-3 6h3M9 9h6v6H9z',
+    hotspot:'M2 8a16 16 0 0 1 20 0M5.5 12a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 20h.01',
+    guide:'M12 6q-5-3-10-1v14q5-2 10 1 5-3 10-1V5q-5-2-10 1Zm0 0v14',
+    report:'M9 5H5v16h14V5h-4M9 3h6v4H9zM8 12l2 2 5-4m-7 7h8',
+    tool:'M12 2 3 7v10l9 5 9-5V7L12 2Zm0 20V12l9-5M3 7l9 5m-5-7 9 5',
+    lock:'M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5zM12 14v3',
+    check:'M5 12l5 5L20 7',
+    send:'m3 10 18-7-7 18-3-8-8-3Zm8 3L21 3',
+    inspect:'M20 12a8 8 0 1 1-8-8M8 11l4 4L22 5'
+  };
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg'), path = document.createElementNS(ns, 'path');
+  svg.setAttribute('viewBox','0 0 24 24');
+  svg.setAttribute('aria-hidden','true');
+  path.setAttribute('d', paths[kind] || paths.tool);
+  svg.append(path);
+  return svg;
+}
+
+// Produce a dependency-first plan. Missing, blocked or circular requirements are unavailable.
+function softwarePlan(items, id, path = new Set(), ordered = new Set()) {
+  if (ordered.has(id)) return ordered;
+  const item = items.get(id);
+  if (!item || item.enabled !== true || path.has(id)) return null;
+  path.add(id);
+  for (const required of item.requires || []) {
+    if (!softwarePlan(items, required, path, ordered)) return null;
+  }
+  path.delete(id);
+  return ordered.add(id);
+}
+
+function readOnlyInfo(device) {
+  if (device.configured !== true) return node('p', 'No changes are available for this computer.');
+  const info = node('p', 'Check the machine’s online status separately in the ');
+  const dashboard = node('a', 'Viam dashboard ↗');
+  dashboard.className = 'viamDashboard';
+  dashboard.href = 'https://app.viam.com/';
+  dashboard.target = '_blank';
+  dashboard.rel = 'noopener noreferrer';
+  info.append(dashboard);
+  return info;
+}
+
+function softwarePanel(device, card) {
+  const catalog = device.nodes.map(item => device.configured === true && item.enabled
+    ? {...item,enabled:false,status:'Locked',detail:'Customer configuration is present.'} : item);
+  const items = new Map(catalog.map(item => [item.id, item]));
+  const scope = JSON.stringify([device.id,device.label,device.model,device.host,device.interface,device.transport]);
+  const eligibility = JSON.stringify(catalog.map(item => [item.id,item.label,item.enabled,item.status,item.requires]));
+  let state = softwareState.get(device.id);
+  if (!state || state.scope !== scope) {
+    state = {scope, eligibility, chosen:new Set(), result:null};
+    softwareState.set(device.id, state);
+  } else if (state.eligibility !== eligibility) {
+    state.chosen.clear();
+    state.eligibility = eligibility;
+  }
+  const grid = node('div',''), bar = node('div',''), counter = node('span','');
+  const send = node('button','Send to robot'), feedback = node('div','');
+  grid.className = 'softwareGrid';
+  grid.setAttribute('role','group');
+  grid.setAttribute('aria-label','Software for ' + device.label);
+  bar.className = 'sendBar';
+  counter.setAttribute('role','status');
+  send.className = 'sendSoftware secondary';
+  send.prepend(icon('send'));
+  feedback.className = 'sendResult';
+  feedback.setAttribute('role','status');
+  const tiles = new Map(), plans = new Map();
+  function redraw() {
+    for (const [id, tile] of tiles) tile.setAttribute('aria-pressed', String(state.chosen.has(id)));
+    counter.textContent = state.chosen.size + ' selected';
+    send.dataset.locked = String(!state.chosen.size);
+    send.disabled = !!deviceRequest || !state.chosen.size;
+    feedback.replaceChildren();
+    feedback.hidden = !state.result;
+    if (!state.result) return;
+    (state.automatic ? prepareBar : bar).after(feedback);
+    const summary = node('strong', state.result.message);
+    if (state.result.error || state.result.results?.some(r => /fail|error|blocked|reject|skip/i.test(r.status)))
+      summary.className = 'deliveryError';
+    feedback.append(summary);
+    for (const result of state.result.results || []) {
+      const title = items.get(result.id)?.label || result.id;
+      const line = node('p', [title, result.status, result.message].filter(Boolean).join(' · '));
+      if (/fail|error|blocked|reject|skip/i.test(result.status)) line.className = 'deliveryError';
+      feedback.append(line);
+    }
+  }
+  for (const item of catalog) {
+    const tile = node('button',''), top = node('span',''), mark = node('span','');
+    const plan = softwarePlan(items, item.id);
+    plans.set(item.id,plan);
+    tile.className = 'softwareTile';
+    tile.dataset.node = item.id;
+    tile.dataset.locked = String(!plan);
+    tile.disabled = !plan;
+    top.className = 'tileTop';
+    mark.className = 'tileCheck';
+    mark.append(icon(plan ? 'check' : 'lock'));
+    top.append(icon(item.id),mark);
+    tile.append(top, node('strong',item.label),node('span',item.status));
+    const requirements = (item.requires || []).map(id => items.get(id)?.label || id);
+    let detail = item.detail || '';
+    if (!plan && item.enabled) detail = 'A required component is unavailable.';
+    else if (plan && requirements.length) detail = 'Includes ' + requirements.join(', ') + '. ' + detail;
+    if (detail) tile.append(node('small', detail.trim()));
+    tile.onclick = () => {
+      if (deviceRequest || !plan || softwareState.get(device.id) !== state) return;
+      if (state.chosen.has(item.id)) {
+        for (const id of state.chosen) if (plans.get(id)?.has(item.id)) state.chosen.delete(id);
+      } else for (const id of plan) state.chosen.add(id);
+      state.result = null;
+      redraw();
+    };
+    tiles.set(item.id,tile);
+    grid.append(tile);
+  }
+  // Keep this list independent of manual choices, including locally approved add-ons.
+  const standard = ['agent','hotspot','report','guide'];
+  const preparation = new Set();
+  for (const id of standard) {
+    const plan = plans.get(id);
+    if (plan && [...plan].every(key => standard.includes(key))) {
+      for (const key of plan) preparation.add(key);
+    }
+  }
+  const readOnly = ![...plans.values()].some(Boolean);
+  const prepareBar = node('div',''), preview = node('div','');
+  const prepare = node('button', 'Prepare for customer');
+  prepare.className = 'prepareCustomer primary';
+  prepare.prepend(icon('send'));
+  prepare.dataset.locked = String(!preparation.size);
+  prepare.disabled = !preparation.size;
+  prepareBar.className = 'prepareBar';
+  if (readOnly) {
+    preview.append(node('strong', 'Read only'), readOnlyInfo(device));
+  } else {
+    const labels = {agent:'Viam Agent', hotspot:'Viam hotspot', report:'the intake report', guide:'the setup guide'};
+    const list = new Intl.ListFormat('en').format([...preparation].map(id => labels[id]));
+    preview.append(node('strong', list ? 'Sends ' + list + '.' : 'No standard steps are available.'));
+    const note = node('p','');
+    if (!preparation.has('hotspot')) {
+      const staged = items.get('hotspot')?.status === 'Staged';
+      const hotspot = node('span', staged ? 'Hotspot staged. Verify before shipping. ' : 'Hotspot unavailable. ');
+      if (!staged) hotspot.className = 'hotspotWarning';
+      note.append(hotspot);
+    }
+    note.append('The customer claims the robot in their own Viam account.');
+    preview.append(note);
+  }
+  prepareBar.append(preview,prepare);
+  prepare.onclick = () => deliver(prepare, [...preparation]);
+  send.onclick = () => deliver(send, [...state.chosen]);
+  async function deliver(trigger, nodes) {
+    if (!token || deviceRequest || !nodes.length || !trigger.isConnected || trigger.disabled ||
+        softwareState.get(device.id) !== state) return;
+    const request = deviceRequest = new AbortController();
+    const label = trigger.textContent;
+    state.automatic = trigger === prepare;
+    setDeviceBusy(true);
+    state.result = null;
+    redraw();
+    put('deviceScan', 'Sending to ' + (device.label || device.host) + '…');
+    trigger.textContent = trigger === prepare ? 'Preparing…' : 'Sending…';
+    try {
+      const result = await api('send', {id:device.id, nodes}, request.signal);
+      if (request !== deviceRequest) return;
+      if (!result.message || !Array.isArray(result.results)) throw new Error('No delivery details returned. Check the robot before retrying.');
+      state.result = result;
+    } catch (err) {
+      if (request === deviceRequest) state.result = {error:true,message:err.message};
+    } finally {
+      if (request === deviceRequest) {
+        state.chosen.clear();
+        deviceRequest = null;
+        trigger.textContent = label;
+        trigger.prepend(icon('send'));
+        redraw();
+        setDeviceBusy(false);
+        put('deviceScan', 'Ethernet and Wi-Fi · Checks every 15 seconds');
+        refreshDevices();
+        refresh();
+      }
+    }
+  }
+  bar.append(counter,send);
+  bar.hidden = readOnly;
+  card.append(prepareBar,grid,bar,feedback);
+  redraw();
+}
+
 function deviceCard(device) {
   const card = node('article', ''), info = node('div',''), heading = node('div','');
   const verified = device.verified === true;
   card.className = verified ? 'device' : 'device unverified';
+  card.tabIndex = -1;
+  card.setAttribute('aria-label', device.label || device.model || device.host);
   info.className = 'deviceInfo';
   heading.className = 'deviceIdentity';
   const identity = node('span', verified ? 'Verified' : 'Needs verification');
@@ -171,17 +374,22 @@ function deviceCard(device) {
     status.className = 'deviceDetail';
     info.append(status);
   }
-  card.append(info);
-  if (device.actions?.length) {
-    const actions = node('div','');
-    actions.className = 'deviceActions';
-    device.actions.forEach((action, index) => {
-      const button = node('button', action.label);
-      button.className = index === 0 ? 'primary' : 'secondary';
-      button.onclick = () => runDeviceAction(device, action);
-      actions.append(button);
-    });
-    card.append(actions);
+  const header = node('div','');
+  header.className = 'robotHeader';
+  header.append(info);
+  const check = device.actions?.find(action => action.id === 'check');
+  if (check) {
+    const button = node('button', 'Run intake check');
+    button.className = 'intakeCheck quiet';
+    button.prepend(icon('inspect'));
+    button.onclick = () => runDeviceAction(device, check);
+    header.append(button);
+  }
+  card.append(header);
+  if (verified && device.nodes?.length) softwarePanel(device,card);
+  else {
+    softwareState.delete(device.id);
+    if (verified) card.append(node('strong','Read only'), readOnlyInfo(device));
   }
   return card;
 }
@@ -197,8 +405,20 @@ async function refreshDevices() {
     if (!Array.isArray(result.devices)) throw new Error('Could not read connected robots. Refresh to try again.');
     const snapshot = JSON.stringify(result.devices);
     if (snapshot !== lastDevices) {
+      const current = new Set(result.devices.map(device => device.id));
+      for (const id of softwareState.keys()) if (!current.has(id)) softwareState.delete(id);
       byId('deviceList').replaceChildren(...result.devices.map(deviceCard));
       lastDevices = snapshot;
+    }
+    if (pairedDevice && !devicesChanged && !document.querySelector('dialog[open]')) {
+      const index = result.devices.findIndex(d => d.id === pairedDevice && d.verified === true);
+      pairedDevice = '';
+      if (index >= 0) {
+        // Focus the card, never an installation button.
+        const paired = byId('deviceList').children[index];
+        paired.focus({preventScroll:true});
+        paired.scrollIntoView({block:'nearest'});
+      }
     }
     show('deviceEmpty', result.devices.length === 0);
     errorAt('deviceNote', result.note || '');
@@ -207,6 +427,7 @@ async function refreshDevices() {
   } catch (err) {
     if (request !== deviceRequest) return;
     lastDevices = '';
+    softwareState.clear();
     put('deviceList','');
     show('deviceEmpty', false);
     errorAt('deviceNote');
@@ -347,24 +568,25 @@ byId('cableProfile').onclick = () => {
 for (const button of cableButtons) button.onclick = async () => {
   const session = token, model = button.dataset.model;
   if (!session || button.disabled) return;
-  errorAt('cableError'); errorAt('importError'); show('importNotice', false);
+  errorAt('cableError'); errorAt('deviceActionError'); errorAt('deviceNotice');
   for (const control of cableButtons) control.disabled = true;
   byId('cableOpen').disabled = true;
-  put('cableProgress', 'Checking the ' + model + ' over Ethernet…'); show('cableProgress');
+  put('cableProgress', 'Pairing the ' + model + ' over Ethernet…'); show('cableProgress');
   try {
-    const {queued} = await api('cable', {model});
+    const {message, id} = await api('cable', {model, pair:true});
     if (session !== token) return;
-    if (!Array.isArray(queued) || queued.length !== 1 || !queued[0])
-      throw new Error('Could not confirm the job. Check the queue before trying again.');
+    if (!message) throw new Error('Pairing was not confirmed. Refresh connected robots before retrying.');
     cableDialog.close();
-    put('importNotice', 'Queued ' + model + ' · ' + queued[0] + '.'); show('importNotice');
+    errorAt('deviceNotice', message);
+    pairedDevice = id || '';
+    devicesChanged = true;
+    refreshDevices();
   } catch (err) {
-    if (session === token) errorAt(cableDialog.open ? 'cableError' : 'importError', err.message);
+    if (session === token) errorAt(cableDialog.open ? 'cableError' : 'deviceActionError', err.message);
   } finally {
     show('cableProgress', false);
     byId('cableOpen').disabled = false;
     for (const control of cableButtons) control.disabled = false;
-    if (session === token) refresh();
   }
 };
 

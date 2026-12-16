@@ -1,19 +1,33 @@
-# RoboStore Intake hub · 1.1.0
+# RoboStore Intake hub · 1.2.0
 
 [Download for Apple silicon](https://github.com/szwedk/viam-intake/releases/latest/download/RoboStore-Intake-macOS-arm64.dmg) · [Intel Mac](https://github.com/szwedk/viam-intake/releases/latest/download/RoboStore-Intake-macOS-x86_64.dmg) · [Open the running hub](http://127.0.0.1:8731/)
 
-Sign in locally. **Connected robots** shows paired computers once, even when Ethernet and Wi-Fi both work. Select **Run intake check**, **Install Viam + hotspot** on eligible units or a tool from your station’s [private catalog](CATALOG.md). The hub verifies the computer again before each action.
-
-For a new unit, open **More options**. Choose **Receive by cable** for an approved G1 PC2, **Check a computer → Pair only** to remember a verified computer without installing, or **Import approved robots** for automatic arrivals. Nearby devices without a trusted login are never targeted.
-
-Stage Viam Agent and a protected setup hotspot on an authorized development computer or Linux companion. The customer gets **one private setup card** and uses their own Viam account. The kit contains no cloud account, remote support agent, robot driver or motion commands.
+Prepare a development computer for a buyer who will use their own Viam account. **Pairing saves a verified computer on this station. Installing software and claiming a machine are separate steps.** Keep customer credentials out of the hub.
 
 ## Receive one robot
 
-**G1-D pilot on hold.** The [inspected G1-D](VALIDATION.md#physical-g1-d-pilot) has NetworkManager 1.22.10 and Python 3.8.10. Unitree Upgrade already uses TCP 80. Keep its vendor network intact. See [customer setup without a hotspot](G1.md#customer-setup-without-a-hotspot).
+1. Park the robot and verify the physical model and authorized development computer. [Set up a station](HANDOFF.md#set-up-a-station-once) and sign in locally.
+2. In **Connected robots**, choose [Connect by cable](G1.md#connect-by-cable) for a G1-D or G1 EDU. Selecting the model only pairs the computer. For an approved SSH host on Wi-Fi or Ethernet, use **More options → Check a computer → Pair only**. A paired PC appears once even when both links work.
+3. Select **Run intake check**. Match the device ID against your private inventory, then review the list above **Prepare for customer**. Click it to send the available standard items together. The hub rechecks the computer after installation before sending the report and setup guide.
+4. Review each result and complete the [shipment checklist](HANDOFF.md#before-any-shipment). **Staged** confirms an installation. **Verified** confirms a file transfer. The customer checks **Live** separately in Viam.
+
+| Computer state | What to expect |
+|---|---|
+| Fresh, hotspot compatible | Viam Agent and hotspot stage together. In **Activity**, choose **Save private card** and print it privately. |
+| Fresh, hotspot unavailable | The agent can wait for credentials on the existing network. The customer runs the [local setup helper](G1.md#customer-setup-without-a-hotspot). No hotspot card is created. |
+| Existing verified, inactive agent with a startup guard | The agent stays in place. Eligible accounts can receive the report and guide. Use the [existing network](G1.md#customer-setup-without-a-hotspot). |
+| Customer configuration detected | An already paired computer becomes **Read only**. Preserve its configuration and check online status in Viam. |
+
+To select individual items, choose their tiles and click **Send to robot**. Selecting **Viam hotspot** includes **Viam Agent**. Choose them together on a fresh compatible computer if a hotspot is required. Intake preserves existing installations. Optional [private catalog tools](CATALOG.md) require manual selection. See [preparation details](HANDOFF.md#prepare-for-customer).
+
+**Physical G1-D result.** The [pilot reached Live](VALIDATION.md#physical-g1-d-pilot) through its existing network. Its NetworkManager 1.22.10 and Unitree Upgrade on TCP 80 block native Viam hotspot provisioning. Leave vendor services intact.
+
+## Offline hotspot installer
+
+Use this alternative on a fresh, [hotspot-compatible](#compatibility-and-ownership) computer without station access.
 
 1. Park the robot and confirm you have administrator access to the **development PC2**. Verify the board and one eligible hotspot adapter. Use an Intel i7 for H2 Plus or a [Jetson Orin NX for G1 EDU and G1-D](G1.md). Never use PC1 or a motion controller. A standard G1 needs a separate approved companion for this workflow.
-2. Download [Robot-Setup.zip](https://github.com/szwedk/viam-intake/releases/latest/download/Robot-Setup.zip) and [its SHA-256 file](https://github.com/szwedk/viam-intake/releases/latest/download/Robot-Setup.zip.sha256). [Verify the ZIP](HANDOFF.md#receive-one-robot), then copy the complete extracted `Robot-Setup` folder to PC2.
+2. Download [Robot-Setup.zip](https://github.com/szwedk/viam-intake/releases/latest/download/Robot-Setup.zip) and [its SHA-256 file](https://github.com/szwedk/viam-intake/releases/latest/download/Robot-Setup.zip.sha256). [Verify the ZIP](HANDOFF.md#offline-hotspot-installer), then copy the complete extracted `Robot-Setup` folder to PC2.
 3. In that folder **on PC2**, run the command for the physical model and approve the administrator prompt. The installer works offline without an Intake, GitHub or Viam login.
    - **G1-D** on a [qualified Orin NX PC2](G1.md#pc2-requirements) only — `bash Receive.sh --g1-d`
    - **G1 EDU or H2 Plus** — `bash Receive.sh`
@@ -22,11 +36,9 @@ Stage Viam Agent and a protected setup hotspot on an authorized development comp
 
 Staging leaves the current Wi-Fi connected and enables the agent for a later boot. It does not start the agent, reboot the unit or add a job to a station. If a check fails, [hold the unit](HANDOFF.md#held-or-interrupted). See [compatibility](#compatibility-and-ownership) for AgiBot and companion computers.
 
-The dashboard opens on **Connected robots**. For a fresh G1-D or G1 EDU with trusted SSH access, [Receive by cable](G1.md#receive-by-cable) uses a direct Ethernet connection and your saved SSH defaults. Selecting the model authorizes installation.
-
 ## Automatic arrivals
 
-Connecting a new robot to Wi-Fi alone cannot install software. Choose one preparation method for repeat deliveries.
+Connecting a new robot to Wi-Fi alone cannot install software. For repeat deliveries of fresh hotspot-compatible units, choose one of these methods. Both stage the agent and hotspot. Pairing alone never queues a job.
 
 - **Approved SSH access** — [set up a local station](HANDOFF.md#set-up-a-station-once), sign in and choose **Import approved robots**. [Import the receiving list](STATION.md#import-pre-approved-inventory) before delivery. Leave the station awake and running. It checks approved computers every 30 seconds and stages each when reachable. It never scans the network or guesses passwords.
 - **Supplier image** — have the supplier [prepare an approved image](#supplier-image) to stage on the first receiving boot. Match and print each card before shipment.
@@ -48,7 +60,9 @@ Open the Mac app or run `python3 app.py` inside the portable kit. Create a local
 
 ## Customer setup
 
-Use these steps only with a verified hotspot and matching private card.
+**Existing network** — For an agent-only installation or a verified legacy guard, use [customer setup without a hotspot](G1.md#customer-setup-without-a-hotspot). New agent-only installations include a local helper that the customer runs explicitly on the development computer. The dashboard never runs the claim helper.
+
+**Private hotspot** — Use the following steps only with a verified hotspot and matching private card.
 
 1. While online, sign in or create an account at [app.viam.com](https://app.viam.com/). Create a machine. Copy **Machine cloud credentials** from its part status menu on the device you will use for setup.
 2. Power on away from the receiving network. Allow about two minutes, then scan the card to join the matching hotspot. Stay connected if the phone says “No internet.”
@@ -73,7 +87,7 @@ The Mac copies the verified station runtime into `~/.robostore-viam/app`. It run
 
 ### Other approved Linux computers
 
-For a qualified companion or development board, open an authorized local console or supervised admin session. From the portable kit’s `dist` directory, use the profile and values verified for this unit. The example is for a separate AgiBot companion. The offline bundle needs no pip packages or internet access for staging. The smaller `RoboStore-Viam.pyz` downloads the pinned official binary from Viam over HTTPS.
+For a qualified companion or development board, open an authorized local console or supervised admin session. From the portable kit’s `dist` directory, use the profile and values verified for this unit. The example is for a separate AgiBot companion. The offline bundle needs no pip packages or internet access for staging. The smaller `RoboStore-Viam.pyz` downloads the pinned official binary from Viam over HTTPS. The example stages a hotspot. For existing-network setup on a fresh computer, substitute `agent-only` for `install` using the same verified fields.
 
 ```sh
 sha256sum --check RoboStore-Viam-offline.pyz.sha256
@@ -102,11 +116,12 @@ On that first boot, check `systemctl status robostore-receive` and the root-only
 ## Compatibility and ownership
 
 - On Orin NX PC2, verify the [Jetson serial hash](G1.md#pc2-requirements) against inventory. Hold older machine-ID receipts for review. Preserve the existing install and claim.
-- Use 64-bit x86 or ARM Linux, Python 3.10+, systemd, NetworkManager 1.30+, nmcli, iproute2, dnsmasq, and a managed Wi-Fi adapter supporting AP mode. Viam uses 10.42.0.0/24, DNS/DHCP, TCP 80 and TCP 4772. The installer checks for conflicts and stops without replacing network management or installing OS packages.
+- **Existing network** — The agent-only installer enables the service to wait for a nonempty `/etc/viam.json` and leaves networking under OS control. The customer helper supports Python 3.8+ on verified Linux computers. It starts only Viam Agent after local credential installation.
+- **Native hotspot** — Use 64-bit x86 or ARM Linux, Python 3.10+, systemd, NetworkManager 1.30+, nmcli, iproute2, dnsmasq, and a managed Wi-Fi adapter supporting AP mode. Viam uses 10.42.0.0/24, DNS/DHCP, TCP 80 and TCP 4772. The installer checks for conflicts and stops without replacing network management or installing OS packages.
 - [Unitree H2 Plus](https://www.unitree.com/H2plus/) identifies the Intel i7 PC2 for user development. The specific profile checks the observed hostname, architecture and CPU. The i5 PC1 is reserved for platform functions. The generic development profiles require a verified, vendor-permitted host and radio. Board roles cannot be safely inferred for every model.
 - On [AgiBot X2](https://x2-aimdk.agibot.com/en/latest/quick_start/prerequisites.html) and [A3](https://open.agibot.com/docs/en/aimdk/a3/v3_3/dev_guide/04-second_develop_constraints_overview), use an approved separate Linux companion. X2 EDU lacks development compute and newer X2 Ultra systems require containerized development. The companion hosts Viam, with robot integration a separate project. No physical AgiBot was qualified here.
-- An unclaimed [Viam agent can start provisioning even on working Wi-Fi](https://github.com/viamrobotics/agent/blob/v1.3.1/subsystems/networking/networkmanager_linux.go#L1209-L1214). When staged on connected Wi-Fi, a systemd condition skips unclaimed startup on the same profile. Other boots wait up to 45 seconds for the profile to appear. A disconnected install has no protected profile. Once claimed the condition permits normal agent startup. An offline robot can re-enter hotspot mode after connectivity loss.
-- The agent runs as root and changes NetworkManager provisioning settings when started. It can write shared DNS, connection checks and power-save defaults. It uses the selected Wi-Fi device and may expose shared networking. Qualify network isolation on the specific model before shipping. The installer disables Bluetooth provisioning, system configuration management, OS log forwarding and offline reboots in its defaults. The customer controls their subsequent Viam configuration and cloud versions.
+- In hotspot mode an unclaimed [Viam agent can start provisioning even on working Wi-Fi](https://github.com/viamrobotics/agent/blob/v1.3.1/subsystems/networking/networkmanager_linux.go#L1209-L1214). When staged on connected Wi-Fi, a systemd condition skips unclaimed startup on the same profile. Other boots wait up to 45 seconds for the profile to appear. A disconnected install has no protected profile. Once claimed the condition permits normal agent startup. An offline robot can re-enter hotspot mode after connectivity loss.
+- With hotspot support enabled, the agent runs as root and changes NetworkManager provisioning settings when started. It can write shared DNS, connection checks and power-save defaults. It uses the selected Wi-Fi device and may expose shared networking. Qualify network isolation on the specific model before shipping. The installer disables Bluetooth provisioning, system configuration management, OS log forwarding and offline reboots in its defaults. The customer controls their subsequent Viam configuration and cloud versions.
 - For a staging hold, from an authorized local console on an unclaimed, inactive unit use `sudo systemctl disable viam-agent.service`. This prevents the next automatic start. It does not erase credentials, remove packages or undo network changes. Preserve vendor configuration and use a qualified recovery path for any removal.
 
 ## Rebuild and verify

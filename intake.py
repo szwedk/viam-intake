@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -18,7 +19,7 @@ import zipfile
 import card
 import guard
 from receive_g1 import device_identity, g1_d_host, hardware_fields, validate_g1
-from release import VERSION, SHA, binary, digest
+from release import VERSION, SHA, SOURCE_SHA, binary, digest
 
 PROFILES = ('h2-plus-pc2', 'unitree-dev', 'agibot-dev', 'unitree-companion', 'agibot-companion')
 STATE = Path('/var/lib/robostore-viam')
@@ -46,6 +47,17 @@ FinalKillSignal=SIGKILL
 
 [Install]
 WantedBy=multi-user.target
+'''
+AGENT_ONLY = '45-robostore-agent-only.conf'
+LICENSE_SHA = '4b4123aa33363783cccbd36a4e738bf67b4e5bb3932d392ce60e09a683e011aa'
+AGENT_UNIT = UNIT.replace(b' --enable-networking', b'')
+AGENT_GUARD = b'''[Unit]
+ConditionFileNotEmpty=/etc/viam.json
+
+[Service]
+UMask=0077
+ExecStart=
+ExecStart=/opt/viam/bin/viam-agent --config /etc/viam.json
 '''
 
 
@@ -77,6 +89,72 @@ def obstacles():
     return any(present(p) for p in paths) or prop('viam-server.service', 'LoadState') != 'not-found'
 
 
+def installed_version(arch):
+    """Report only a byte-for-byte match, never execute a pre-existing binary."""
+    try:
+        path = (VIAM / 'bin/viam-agent').resolve(strict=True)
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
+            st = os.fstat(f.fileno())
+            if stat.S_ISREG(st.st_mode) and 0 < st.st_size <= 64 * 1024**2:
+                if digest(f.read(st.st_size + 1)) == SHA.get(arch):
+                    return VERSION
+    except (OSError, RuntimeError):
+        pass
+    return ''
+
+
+def hotspot_port_busy():
+    try:
+        for line in run('ss', '-H', '-lntu').splitlines():
+            fields = line.split()
+            if len(fields) < 5 or fields[0] not in ('tcp', 'tcp6', 'udp', 'udp6'):
+                return True
+            if fields[0].startswith('tcp'):
+                address, port = fields[4].rsplit(':', 1)
+                if not port.isdigit():
+                    return True
+                if port == '80':
+                    host = address.split('%')[0].strip('[]')
+                    if host == '*':
+                        return True
+                    ip = ipaddress.ip_address(host)
+                    ip = getattr(ip, 'ipv4_mapped', None) or ip
+                    if ip.is_unspecified or str(ip) == '10.42.0.1':
+                        return True
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return True
+    return False
+
+
+def active_dropin(drops, name):
+    path = DROPIN / name
+    try:
+        if str(path) not in drops or DROPIN.is_symlink() or path.is_symlink() or not path.is_file():
+            return False
+        if path.stat().st_size > 4096:
+            return False
+        data = path.read_bytes()
+        if name == AGENT_ONLY:
+            return data == AGENT_GUARD
+        base = dropin('', '')
+        if data == base:
+            return True
+        prefix = base + f'ExecCondition=/usr/bin/python3 -I {STATE}/guard.py '.encode()
+        return data.startswith(prefix) and bool(re.fullmatch(
+            rb'[A-Za-z0-9][A-Za-z0-9_.-]{0,14} [a-f0-9]{64}\n', data[len(prefix):]))
+    except OSError:
+        return False
+
+
+def server_process():
+    """Process evidence only. Online state must come from the owner's Viam dashboard."""
+    try:
+        return subprocess.run(['pgrep', '-x', 'viam-server'], timeout=3, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def inventory():
     require(platform.system() == 'Linux' and Path('/run/systemd/system').is_dir(),
             'Linux with systemd is required on the target.')
@@ -104,12 +182,14 @@ def inventory():
                 links.append(dict(mac=mac, kind='ethernet' if iface in ethernet else 'wifi'))
         except OSError:
             pass
-    return dict(hostname=platform.node(), arch=arch,
+    drops = prop('viam-agent.service', 'DropInPaths').split()
+    return dict(hostname=platform.node(), arch=arch, agent_version=installed_version(arch),
+                hotspot_port_busy=hotspot_port_busy(), staged_hotspot=active_dropin(drops, '50-robostore.conf'),
+                agent_only=active_dropin(drops, AGENT_ONLY),
                 links=links, python_version='.'.join(map(str, sys.version_info[:2])),
                 agent_state=prop('viam-agent.service', 'ActiveState'),
-                guarded='/etc/systemd/system/viam-agent.service.d/40-robostore-wait.conf' in
-                        prop('viam-agent.service', 'DropInPaths').split(),
-                configured=present(CLOUD),
+                guarded='/etc/systemd/system/viam-agent.service.d/40-robostore-wait.conf' in drops,
+                configured=present(CLOUD), server_process=server_process() if present(CLOUD) else None,
                 nm_version=version, wifi=wifi, cpu=cpu[1] if cpu else 'unknown',
                 has_viam=any(present(p) for p in (CLOUD, DEFAULTS, VIAM, RECEIPT)) or
                 prop('viam-agent.service', 'LoadState') != 'not-found' or obstacles(),
@@ -262,6 +342,7 @@ def stage(job, info, bundle):
         return 'already-staged', verify(job, arch)
     require(not info['has_viam'] and not any(present(x) for x in (STATE, DROPIN, SERVICE)),
             'Existing Viam installation or partial setup. Left untouched.')
+    require(sys.version_info >= (3, 10), 'Native hotspot staging requires Python 3.10+')
     check_network()
     protected = ''
     if adapter['state'] == 'connected':
@@ -273,7 +354,6 @@ def stage(job, info, bundle):
     net = cfg['network_configuration']
     page = card.render(job['model'], job['serial'], net['hotspot_ssid'], net['hotspot_password'])
     cache = VIAM / 'cache' / f'viam-agent-factory-{arch}'
-    link = VIAM / 'bin/viam-agent'
     files = {
         cache: (data, 0o755), DEFAULTS: (packed(cfg), 0o600), CARD: (page.encode(), 0o600),
         STATE / 'guard.py': (bundle.read('guard.py'), 0o600),
@@ -285,6 +365,55 @@ def stage(job, info, bundle):
     receipt = dict(job=job, agent_version=VERSION, agent_sha256=SHA[arch], ssid=net['hotspot_ssid'],
                    factory_wifi_guard=bool(protected), files={
                        str(p): dict(sha256=digest(buf), mode=mode) for p, (buf, mode) in files.items()})
+    return 'staged', publish_install(files, cache, RECEIPT, receipt, lambda: verify(job, arch))
+
+
+def stage_agent(job, info, bundle):
+    """Install only the agent on a fresh PC. Keep networking and system setup under OS control."""
+    validate_hardware(job, info)
+    arch = info['arch']
+    require(info.get('configured') is False and info.get('has_viam') is False
+            and info.get('agent_state') == 'inactive' and not obstacles()
+            and prop('viam-agent.service', 'LoadState') == 'not-found'
+            and not prop('viam-agent.service', 'DropInPaths')
+            and not any(present(p) for p in (CLOUD, DEFAULTS, VIAM, SERVICE, DROPIN, STATE,
+                                             DROPIN.parent / 'viam-agent.service',
+                                             DROPIN.parent / 'multi-user.target.wants/viam-agent.service')),
+            'Existing or uncertain Viam state. Agent-only setup requires a fresh computer.')
+    cache = VIAM / 'cache' / f'viam-agent-factory-{arch}'
+    guard_path = DROPIN / AGENT_ONLY
+    record = STATE / 'agent-only.json'
+    source = bundle.read('viam-agent-source.tar.gz')
+    license_text = bundle.read('viam-agent.LICENSE')
+    require(digest(source) == SOURCE_SHA and digest(license_text) == LICENSE_SHA,
+            'Missing or damaged original Viam source or license')
+    files = {
+        cache: (binary(arch, bundle), 0o755),
+        STATE / 'claim_local.py': (bundle.read('claim_local.py'), 0o600),
+        STATE / 'viam-agent.LICENSE': (license_text, 0o644),
+        STATE / 'viam-agent-source.tar.gz': (source, 0o644),
+        SERVICE: (AGENT_UNIT, 0o644), guard_path: (AGENT_GUARD, 0o644),
+    }
+    receipt = dict(job=job, agent_version=VERSION, agent_sha256=SHA[arch], mode='agent-only')
+
+    def confirm():
+        require(not obstacles() and not present(DEFAULTS) and installed_version(arch) == VERSION
+                and record.read_bytes() == packed(receipt)
+                and all(not p.is_symlink() and p.read_bytes() == data for p, (data, _) in files.items()),
+                'Agent-only files or claim changed during installation.')
+        command = prop('viam-agent.service', 'ExecStart')
+        require(prop('viam-agent.service', 'DropInPaths').split() == [str(guard_path)]
+                and '/opt/viam/bin/viam-agent --config /etc/viam.json' in command
+                and '--enable-' not in command and prop('viam-agent.service', 'ActiveState') == 'inactive'
+                and run('systemctl', 'is-enabled', 'viam-agent.service') == 'enabled',
+                'Agent-only guard or service state not confirmed.')
+        return dict(status='agent-staged', device_id=job['device_id'], agent=VERSION)
+
+    return publish_install(files, cache, record, receipt, confirm)
+
+
+def publish_install(files, cache, record, receipt, confirm):
+    link = VIAM / 'bin/viam-agent'
     created = []
     dirs = []
     enabling = False
@@ -292,21 +421,23 @@ def stage(job, info, bundle):
         require(not obstacles() and not present(VIAM) and not present(DEFAULTS),
                 'Viam appeared during staging')
         for folder in (STATE, VIAM, VIAM / 'bin', VIAM / 'cache', DROPIN):
-            folder.mkdir(mode=0o700 if folder == STATE else 0o755)
+            mode = 0o700 if folder == STATE else 0o755
+            folder.mkdir(mode=mode)
             dirs.append(folder)
+            folder.chmod(mode)
         SERVICE.parent.mkdir(exist_ok=True, parents=True)
         for path, (buf, mode) in files.items():
             write_new(path, buf, mode)
             created.append(path)
         link.symlink_to(cache)
         created.append(link)
-        write_new(RECEIPT, packed(receipt), 0o600)
-        created.append(RECEIPT)
+        write_new(record, packed(receipt), 0o600)
+        created.append(record)
         run('systemctl', 'daemon-reload')
         require(prop('viam-agent.service', 'FragmentPath') == str(SERVICE), 'Service path not recognized')
         enabling = True
         run('systemctl', 'enable', 'viam-agent.service')
-        return 'staged', verify(job, arch)
+        return confirm()
     except BaseException:
         # Never remove a now-active unit or data if someone began provisioning concurrently.
         if not present(CLOUD) and (not enabling or prop('viam-agent.service', 'ActiveState') == 'inactive'):
@@ -326,9 +457,11 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('probe', help='Read hardware and Viam status only')
     install = sub.add_parser('install', help='Stage for a future boot, never start now')
-    install.add_argument('--profile', required=True, choices=PROFILES)
-    for field in ('model', 'serial', 'interface', 'device-id'):
-        install.add_argument('--' + field, required=True)
+    agent = sub.add_parser('agent-only', help='Wait for customer configuration without managing Wi-Fi')
+    for command in (install, agent):
+        command.add_argument('--profile', required=True, choices=PROFILES)
+        for field in ('model', 'serial', 'interface', 'device-id'):
+            command.add_argument('--' + field, required=True)
     install.add_argument('--export-card', action='store_true', help='Private station pipe only')
     args = parser.parse_args()
     os.environ.update(LC_ALL='C', PATH='/usr/sbin:/usr/bin:/sbin:/bin', SYSTEMD_PAGER='cat')
@@ -337,10 +470,13 @@ def main():
             print(json.dumps(inventory()))
             return
         require(os.geteuid() == 0, 'Run on an approved development PC as root')
-        require(not args.export_card or not sys.stdout.isatty(), 'Do not print private cards in the terminal')
+        require(not getattr(args, 'export_card', False) or not sys.stdout.isatty(), 'Do not print private cards in the terminal')
         job = {k: getattr(args, k) for k in ('profile', 'model', 'serial', 'interface', 'device_id')}
         with open('/run/robostore-viam.lock', 'a') as lock, zipfile.ZipFile(sys.argv[0]) as bundle:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if args.command == 'agent-only':
+                print(json.dumps(stage_agent(job, inventory(), bundle)))
+                return
             status, receipt = stage(job, inventory(), bundle)
             result = dict(status=status, ssid=receipt['ssid'], factory_wifi_guard=receipt['factory_wifi_guard'],
                           agent=VERSION, card_path=str(CARD))

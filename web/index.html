@@ -57,19 +57,25 @@
 
   <section id="home" hidden>
     <section class="devices" aria-labelledby="devicesTitle">
-      <div class="deviceHead">
-        <h1 id="devicesTitle">Connected robots</h1>
-        <button id="refreshDevices" class="secondary" aria-label="Refresh connected robots">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5M4 18v-5h5M20 11a8 8 0 0 0-14-4M4 13a8 8 0 0 0 14 4"/></svg>
-          <span>Refresh</span>
-        </button>
+      <div class="deviceHead robotHeader">
+        <h1 id="devicesTitle" class="deviceInfo">Connected robots</h1>
+        <div class="confirmActions">
+          <button id="cableOpen" class="secondary" aria-haspopup="dialog">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21v-4m6 4v-4M6 17h12V6h-3V3H9v3H6v11Zm3-8v3m3-3v3m3-3v3"/></svg>
+            Connect by cable
+          </button>
+          <button id="refreshDevices" class="secondary" aria-label="Refresh connected robots">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5M4 18v-5h5M20 11a8 8 0 0 0-14-4M4 13a8 8 0 0 0 14 4"/></svg>
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
       <p id="deviceScan" role="status">Checking Ethernet and Wi-Fi…</p>
       <p id="deviceNotice" role="status" hidden></p>
       <p id="deviceActionError" role="alert" class="error" hidden></p>
       <p id="deviceError" role="alert" class="error" hidden></p>
       <div id="deviceList"></div>
-      <p id="deviceEmpty" hidden><strong>No robots detected.</strong> Check Ethernet or Wi-Fi, or pair a computer under More options.</p>
+      <p id="deviceEmpty" hidden><strong>No robots detected.</strong> Connect a G1 by cable or pair a computer over Wi-Fi under More options.</p>
       <p class="note" id="deviceNote" hidden></p>
     </section>
     <section class="queue" aria-labelledby="queueTitle">
@@ -94,10 +100,6 @@
     <details id="moreOptions">
       <summary>More options</summary>
       <div class="tools">
-          <button id="cableOpen" class="secondary" aria-haspopup="dialog">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21v-4m6 4v-4M6 17h12V6h-3V3H9v3H6v11Zm3-8v3m3-3v3m3-3v3"/></svg>
-            Receive by cable
-          </button>
           <button id="importOpen" class="secondary" aria-describedby="manifestHelp">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 14v6h16v-6"/></svg>
             Import approved robots
@@ -128,14 +130,14 @@
 </footer>
 
 <dialog id="cableDialog" aria-labelledby="cableTitle" aria-describedby="cableDescription">
-  <div class="top"><h2 id="cableTitle">Receive by cable</h2><button class="close" aria-label="Close" autofocus>×</button></div>
+  <div class="top"><h2 id="cableTitle">Connect by cable</h2><button class="close" aria-label="Close" autofocus>×</button></div>
   <p id="cableDescription">Park one robot. Connect this station directly to its authorized development computer (PC2) by Ethernet. Both ends must be on the same subnet.</p>
   <p>Confirm the trusted PC2 key for <code>192.168.123.164</code> is in this station’s <code>~/.ssh/known_hosts</code>. The station uses the SSH username and key saved in your profile.</p>
   <div id="cableDefaults" hidden>
     <p>Save your SSH username and key filename before continuing.</p>
     <button id="cableProfile" class="secondary">Edit SSH defaults</button>
   </div>
-  <p id="cableInstruction"><strong>Choose the connected model to start automatic installation.</strong></p>
+  <p id="cableInstruction"><strong>Choose the model to pair it with this station.</strong> This installs nothing. Review the available steps under <strong>Prepare for customer</strong> after pairing.</p>
   <div id="cableModels">
     <button class="primary" data-model="G1-D">G1-D</button>
     <button class="primary" data-model="G1 EDU">G1 EDU</button>

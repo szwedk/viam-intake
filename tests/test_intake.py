@@ -23,7 +23,7 @@ class IntakeTests(unittest.TestCase):
         files = {"machine-id": machine, "model": b"NVIDIA Jetson Orin NX\x00"}
         def run(*args):
             return {"general": "1.36.6", "status": "eth0:ethernet:connected",
-                    "eth0": "192.168.123.164/24"}[args[-1]]
+                    "eth0": "192.168.123.164/24", "-lntu": ""}[args[-1]]
 
         with patch("intake.platform.system", return_value="Linux"), \
                 patch("intake.platform.node", return_value="ubuntu"), \
@@ -40,6 +40,9 @@ class IntakeTests(unittest.TestCase):
                 probe = intake.inventory()
                 self.assertEqual(probe["device_id"], release.digest(serial)[:12])
                 self.assertEqual(probe["identity_source"], "jetson-serial")
+                for field in ("agent_only", "staged_hotspot", "hotspot_port_busy"):
+                    self.assertIs(probe[field], False)
+                self.assertEqual(probe["agent_version"], "")
                 self.assertNotIn(serial.decode(), json.dumps(probe))
                 ids.add(probe["device_id"])
             self.assertEqual(len(ids), 2)
@@ -47,6 +50,18 @@ class IntakeTests(unittest.TestCase):
             probe = intake.inventory()
             self.assertEqual(probe["device_id"], release.digest(machine)[:12])
             self.assertEqual(probe["identity_source"], "machine-id")
+
+    def test_port_80_conflicts_and_inconclusive_checks(self):
+        for address in ("0.0.0.0", "[::]", "*", "10.42.0.1", "10.42.0.1%wlan0"):
+            with patch("intake.run", return_value=f"tcp LISTEN 0 128 {address}:80 *:*"):
+                self.assertTrue(intake.hotspot_port_busy())
+        for response in ("udp UNCONN 0 0 0.0.0.0:80 *:*", "tcp LISTEN 0 128 127.0.0.1:80 *:*",
+                         "tcp LISTEN 0 128 *:8080 *:*"):
+            with patch("intake.run", return_value=response):
+                self.assertFalse(intake.hotspot_port_busy())
+        with patch("intake.run", side_effect=[FileNotFoundError, ValueError, "inconclusive"]):
+            for _ in range(3):
+                self.assertTrue(intake.hotspot_port_busy())
 
     def test_hardware_checks(self):
         self.assertTrue(intake.validate(JOB, INFO)["ap"])

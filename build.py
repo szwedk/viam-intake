@@ -25,7 +25,7 @@ def build(offline=False, cache=None):
         license_text = archive.extractfile(f'agent-{VERSION}/LICENSE').read()
     with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED) as z:
         z.writestr('__main__.py', 'from intake import main\nmain()\n')
-        for name in ('intake.py', 'card.py', 'release.py', 'guard.py', 'receive_g1.py'):
+        for name in ('intake.py', 'card.py', 'release.py', 'guard.py', 'receive_g1.py', 'claim_local.py'):
             z.write(ROOT / name, name)
         for path in sorted(Path(segno.__file__).parent.glob('*.py')):
             z.write(path, 'segno/' + path.name)

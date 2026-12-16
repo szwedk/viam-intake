@@ -123,11 +123,15 @@ def describe(root, match):
     job, info, transport, host = match
     actions = {}
     if info.get("configured") is not False:
-        detail = "Customer configuration detected. Changes are locked."
+        detail = "Machine configuration detected. Changes are locked."
+        if info.get("agent_state") == "active":
+            detail += " Viam Agent active."
+        if info.get("server_process") is True:
+            detail += " Viam Server process detected."
     else:
         if info.get("has_viam") is True:
-            if info.get("guarded") and info.get("agent_state") == "inactive":
-                detail = "Viam installed. Waiting for customer credentials. Unitree manages Wi-Fi."
+            if (info.get("guarded") or info.get("agent_only")) and info.get("agent_state") == "inactive":
+                detail = "Viam installed. Waiting for customer credentials. Existing Wi-Fi settings preserved."
             else:
                 detail = "Existing Viam installation. Check the local service before making changes."
         else:
@@ -147,7 +151,8 @@ def describe(root, match):
     role = "PC2" if info.get("pc2_ethernet") or job["profile"] == "h2-plus-pc2" else "Linux"
     return dict(id=job["device_id"], model=job["model"], label=job["model"] + " · " + role,
                 interface=job["interface"], host=host, transport=transport, verified=True,
-                detail=detail, actions=[dict(id=k, label=v) for k, v in actions.items()])
+                detail=detail, configured=info.get('configured') is True, nodes=software(job, info, actions),
+                actions=[dict(id=k, label=v) for k, v in actions.items()])
 
 
 def find(root, bundle, selected=None):
@@ -160,7 +165,7 @@ def find(root, bundle, selected=None):
 def dashboard(root, bundle):
     rows = [describe(root, match) for match in find(root, bundle)]
     return dict(devices=rows, note="" if rows else
-                "Connect a paired robot by Ethernet or Wi-Fi. For a new computer, use Pair only or Receive by cable.")
+                "Connect a paired robot by Ethernet or Wi-Fi. For a new computer, use Pair only or Connect by cable.")
 
 
 def act(console, fields, token):
@@ -190,3 +195,120 @@ def act(console, fields, token):
             message = catalog.install(console.root, dict(job, identity_source=info["identity_source"]),
                                       info["arch"], action)
     return {"message": message}
+
+
+def software(job, info, actions):
+    """Compute eligibility on both display and send. No commands come from the browser."""
+    from release import VERSION
+    def node(key, label, status, detail, enabled=False, requires=()):
+        return dict(id=key, label=label, status=status, detail=detail, enabled=enabled, requires=list(requires))
+    locked = info.get('configured') is not False
+    fresh = not locked and info.get('has_viam') is False and info.get('agent_state') == 'inactive'
+    current = info.get('agent_version') == VERSION
+    version = VERSION + ' installed' if current else ('Available' if fresh else 'Review')
+    agent = node('agent', 'Viam Agent', version,
+                 'Binary matches the approved release.' if current else
+                 ('Stage ' + VERSION + '. Select hotspot now if needed.' if fresh else 'Existing setup preserved.'),
+                 fresh)
+    python = info.get('python_version', '')
+    compatible = bool(isinstance(python, str) and re.fullmatch(r'\d+\.\d+(?:\.\d+)?', python)
+                      and tuple(map(int, python.split('.')[:2])) >= (3, 10))
+    ready = fresh and compatible and 'viam' in actions and info.get('hotspot_port_busy') is False
+    if locked:
+        hotspot = node('hotspot', 'Viam hotspot', 'Locked', 'Existing machine configuration preserved.')
+    elif info.get('staged_hotspot'):
+        hotspot = node('hotspot', 'Viam hotspot', 'Staged', 'Check the protected hotspot away from the factory network.')
+    elif ready:
+        hotspot = node('hotspot', 'Viam hotspot', 'Available', 'Includes Agent and a private setup card.', True, ['agent'])
+    else:
+        requirements = []
+        if not compatible:
+            requirements.append('Python 3.10+')
+        nm = str(info.get('nm_version', ''))
+        if not re.fullmatch(r'\d+\.\d+(?:\.\d+)?', nm) or tuple(map(int, nm.split('.')[:2])) < (1, 30):
+            requirements.append('NetworkManager 1.30+')
+        elif 'viam' not in actions:
+            requirements.append('an eligible new installation')
+        if info.get('hotspot_port_busy') is not False:
+            requirements.append('free TCP port 80')
+        hotspot = node('hotspot', 'Viam hotspot', 'Blocked',
+                       'Needs ' + ', '.join(requirements) + '.' if requirements else 'Review existing setup.')
+    allowed = not locked and job['user'] != 'root' and info.get('identity_source') in ('machine-id', 'jetson-serial')
+    status = 'Available' if allowed else 'Locked'
+    items = [agent, hotspot,
+             node('report', 'Intake report', status, 'Save current hardware and software checks on the robot.', allowed),
+             node('guide', 'Setup guide', status, 'Send setup instructions without any credentials.', allowed)]
+    for key, label in actions.items():
+        if key.startswith('tool-') and allowed:
+            items.append(node(key, label.removeprefix('Install '), 'Available', 'Install the approved local binary.', True))
+    return items
+
+
+def send(console, fields, token):
+    import deliverables
+    from release import VERSION
+    if (not isinstance(fields, dict) or set(fields) != {'id', 'nodes'}
+            or not isinstance(fields['id'], str) or not re.fullmatch('[a-f0-9]{12}', fields['id'])):
+        raise station.Rejected('Choose a verified computer.')
+    selected = fields['nodes']
+    if (not isinstance(selected, list) or not 1 <= len(selected) <= 20
+            or not all(isinstance(key, str) for key in selected) or len(set(selected)) != len(selected)):
+        raise station.Rejected('Select each item once.')
+    matches = find(console.root, console.online, fields['id'])
+    if len(matches) != 1:
+        raise station.Rejected('Computer unavailable. Reconnect and refresh.')
+    target, info = matches[0][:2]
+    choices = {n['id']:n for n in describe(console.root, matches[0])['nodes']}
+    if any(not choices.get(key, {}).get('enabled') or
+           not set(choices[key]['requires']).issubset(selected) for key in selected):
+        raise station.Rejected('Selection changed or unavailable. Review the device before sending.')
+    results = []
+    console.accounts.authorize(token)
+    def record(key, status, message):
+        results.append(dict(id=key, status=status, message=message))
+    rechecked = True
+    if 'agent' in selected:
+        # Agent and hotspot form a single install, with one receipt and one private card.
+        hotspot = 'hotspot' in selected
+        if hotspot:
+            console.stage_bundle(target, token)
+            record('agent', 'staged', 'Agent installed. Private card saved in Activity.')
+            record('hotspot', 'staged', 'Test the hotspot away from the receiving network before shipment.')
+        else:
+            report = station.run_remote(target, console.offline, agent_only=True)
+            if (report.get('device_id') != target['device_id'] or report.get('agent') != VERSION
+                    or report.get('status') != 'agent-staged'):
+                raise station.Rejected('Agent staging was not confirmed. Review this unit.')
+            record('agent', 'staged', 'Agent installed. Existing networking preserved.')
+        try:
+            import intake
+            previous = info
+            info = station.run_remote(target, console.online, probe=True)
+            intake.validate_hardware(target, info)
+            if (info.get('configured') is not False or info.get('agent_version') != VERSION
+                    or info.get('agent_state') != 'inactive' or info.get('has_viam') is not True
+                    or info.get('identity_source') != previous.get('identity_source')
+                    or info.get('arch') != previous.get('arch')
+                    or info.get('staged_hotspot' if hotspot else 'agent_only') is not True):
+                raise station.Rejected('Check this computer before sending more items.')
+        except (station.Offline, station.Rejected, OSError, ValueError, KeyError, TypeError):
+            rechecked = False
+            for key in selected:
+                if key not in ('agent', 'hotspot'):
+                    record(key, 'skipped', 'Recheck the installed agent and computer before sending more items.')
+    for key in selected:
+        if any(r['id'] == key for r in results):
+            continue
+        console.accounts.authorize(token)
+        try:
+            job = dict(target, identity_source=info['identity_source'])
+            if key in ('guide', 'report'):
+                message = deliverables.send(job, info, key)
+            else:
+                message = catalog.install(console.root, job, info['arch'], key)
+            record(key, 'verified', message)
+        except (station.Offline, station.Rejected, OSError, KeyError, ValueError, TypeError):
+            record(key, 'failed', 'Transfer could not be verified. Check the connection and file permissions.')
+    issue = not rechecked or any(r['status'] in ('failed', 'skipped') for r in results)
+    return dict(results=results, message='Review incomplete items.' if issue else
+                ('Staging verified. Customer activation is separate.' if 'agent' in selected else 'Delivery verified.'))

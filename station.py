@@ -181,12 +181,13 @@ def trusted_cable_key(host):
     raise Rejected("No unique trusted PC2 host key. Verify the key locally or use the direct installer.")
 
 
-def run_remote(job, bundle, *, probe=False):
-    target_args = ["probe"] if probe else ["install"]
+def run_remote(job, bundle, *, probe=False, agent_only=False):
+    target_args = ["probe"] if probe else ["agent-only" if agent_only else "install"]
     if not probe:
         for name in INSTALL:
             target_args.extend(["--" + name.replace("_", "-"), job[name]])
-        target_args.append("--export-card")
+        if not agent_only:
+            target_args.append("--export-card")
     command = [] if probe or job["user"] == "root" else ["/usr/bin/sudo", "-n", "--"]
     command.extend(["/usr/bin/python3", "-I", "-c", RECEIVER, str(len(bundle)),
                     hashlib.sha256(bundle).hexdigest(), *target_args])
@@ -201,14 +202,17 @@ name, size, checksum, expected, source = sys.argv[1:]
 def check(ok):
     if not ok: sys.exit(65)
 check(os.geteuid() != 0 and not os.path.lexists('/etc/viam.json'))
-check(re.fullmatch('[a-z][a-z0-9_-]{0,39}', name) and 0 < int(size) <= 16777216)
+document = name in ('intake-report.txt', 'setup-guide.txt')
+mode = 0o600 if document else 0o700
+check((document or re.fullmatch('[a-z][a-z0-9_-]{0,39}', name)) and 0 < int(size) <= (32768 if document else 16777216))
 identity = (Path('/proc/device-tree/serial-number').read_bytes().rstrip(b'\\x00\\n\\r')
             if source == 'jetson-serial' else Path('/etc/machine-id').read_bytes())
 check(hashlib.sha256(identity).hexdigest()[:12] == expected)
 data = sys.stdin.buffer.read(int(size) + 1)
 check(len(data) == int(size) and hashlib.sha256(data).hexdigest() == checksum)
 folder = Path.home()
-for part in ('.local', 'share', 'robostore-tools'):
+parts = ('RoboStore', checksum[:12]) if document else ('.local', 'share', 'robostore-tools')
+for part in parts:
     folder = folder / part
     folder.mkdir(mode=0o700, exist_ok=True)
     info = folder.lstat()
@@ -217,24 +221,37 @@ dest = folder / name
 if os.path.lexists(dest):
     info = dest.lstat()
     check(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1
-          and stat.S_IMODE(info.st_mode) == 0o700 and info.st_size == len(data) and dest.read_bytes() == data)
+          and stat.S_IMODE(info.st_mode) == mode and info.st_size == len(data) and dest.read_bytes() == data)
     result = 'already-installed'
 else:
     with tempfile.NamedTemporaryFile(dir=str(folder)) as tmp:
         tmp.write(data)
         tmp.flush()
-        os.fchmod(tmp.fileno(), 0o700)
+        os.fchmod(tmp.fileno(), mode)
         os.fsync(tmp.fileno())
         os.link(tmp.name, dest)
     result = 'installed'
+check(dest.read_bytes() == data and stat.S_IMODE(dest.stat().st_mode) == mode)
 print(json.dumps({'status':result}))
 """
 
 
 def send_tool(job, data, basename, sha256):
     if (not re.fullmatch('[a-z][a-z0-9_-]{0,39}', basename)
-            or not 0 < len(data) <= 16 * 1024**2 or hashlib.sha256(data).hexdigest() != sha256
-            or job['user'] == 'root' or job['identity_source'] not in ('machine-id', 'jetson-serial')):
+            or not 0 < len(data) <= 16 * 1024**2):
+        raise Rejected("Unexpected tool or size.")
+    return _send_file(job, data, basename, sha256)
+
+
+def send_document(job, data, basename, sha256):
+    if basename not in ('intake-report.txt', 'setup-guide.txt') or not 0 < len(data) <= 32768:
+        raise Rejected("Unexpected document or size.")
+    return _send_file(job, data, basename, sha256)
+
+
+def _send_file(job, data, basename, sha256):
+    if (hashlib.sha256(data).hexdigest() != sha256 or job['user'] == 'root'
+            or job['identity_source'] not in ('machine-id', 'jetson-serial')):
         raise Rejected("Tool, account or identity is not eligible.")
     command = ["/usr/bin/python3", "-I", "-c", TOOL_RECEIVER, basename, str(len(data)), sha256,
                job["device_id"], job["identity_source"]]

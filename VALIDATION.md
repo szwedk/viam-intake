@@ -1,21 +1,23 @@
-# Viam intake validation
+# Viam intake validation · 1.2.0
 
 ## Physical G1-D pilot
 
-The hub verified the same Jetson over Ethernet link-local and Wi-Fi and displayed a single connected computer. A live **Run intake check** succeeded in a temporary operator session. No movement, controller calls, power cycling or network changes were requested.
+**Viam confirmed Live over the existing network.** The approved pilot used an AArch64 Jetson Orin NX development PC2 on Ubuntu 20.04.6. Viam showed Agent **1.3.1** and Server **1.20.0**. Internet, DNS, peer-to-peer and LAN checks passed. No hardware blocks were configured. This test covered software delivery and connectivity only.
 
-The original unclaimed Viam service reached 691 restarts. After verifying the vendor binary and unit, the operator applied the reversible [service guard](legacy_pc2.py) to wait for a nonempty customer configuration and omit the optional networking and system configuration flags. A second run returned `already-guarded`. The stock unit remained enabled and inactive. NetworkManager and Unitree Upgrade were active, with both connections intact. No Viam machine was claimed.
-
-**Hold for native hotspot setup.** An Ethernet link-local check matched the Jetson hardware serial hash on the AArch64 Orin NX development PC2. Wi-Fi was active. This check did not exercise the dashboard’s direct IPv4 cable workflow.
-
-| Observed on Ubuntu 20.04.6 | Effect |
+| Step | Evidence |
 |---|---|
-| A user-installed Viam Agent v1.3.1 matched the official SHA-256. The service restarted repeatedly with no machine configuration. | The binary was present. Customer enrollment and **Live** status remain unverified. |
-| NetworkManager 1.22.10 | [Viam Agent v1.3.1 requires 1.30 or newer](https://github.com/viamrobotics/agent/blob/v1.3.1/subsystems/networking/networking_linux.go#L151-L161) for provisioning. |
-| Python 3.8.10 | The intake installer requires Python 3.10 or newer. |
-| Unitree Upgrade owned TCP 80 | The Viam setup portal needs that port. Preserve the vendor service. |
+| Identity | The hub matched the Jetson hardware identity over Ethernet and Wi-Fi and displayed one computer. **Run intake check** succeeded. Both links remained available during intake. |
+| Prior installation | The original agent matched the official SHA-256 and repeatedly restarted without a machine configuration. After verifying the original service, the operator applied the [legacy guard](legacy_pc2.py). A second run returned `already-guarded`. The enabled service waited inactive for credentials with Viam network and system configuration flags removed. |
+| Prepare for customer | A temporary, private operator profile sent the intake report and setup guide to the physical PC2. The received content hashes matched. Manual selection and **Send to robot** verified the same files again without creating duplicates. The existing agent stayed in place. |
+| Separate pilot activation | On the authorized pilot only, the [local claim helper](claim_local.py) installed matching Viam machine credentials outside the dashboard. The root-owned file had mode `0600`, the systemd service became active and Viam confirmed **Live**. No Viam machine credentials passed through the receiving hub. |
 
-No machine was claimed and no motion commands were issued. The pilot does not establish a repair, customer registration or working hotspot. See the [existing-network alternative](G1.md#customer-setup-without-a-hotspot). Keep raw serials, credentials and logs private.
+### Native hotspot limitations
+
+The pilot’s NetworkManager 1.22.10 falls below the [Viam Agent 1.3.1 provisioning minimum of 1.30](https://github.com/viamrobotics/agent/blob/v1.3.1/subsystems/networking/networking_linux.go#L151-L161). Unitree Upgrade already uses TCP 80, which the native setup portal needs. The installed Python 3.8.10 supports the local claim helper. The native hotspot installer requires Python 3.10 or newer. Leave the vendor services in place.
+
+A separate, time-limited test of an isolated NetworkManager 1.42.4 on the same G1-D detected the Wi-Fi radio. Changing the radio mode interrupted access. This experiment is outside the release. A single radio cannot provide concurrent Wi-Fi client and AP service on this driver. Do not use this approach for production intake.
+
+This pilot used the [existing-network route](G1.md#customer-setup-without-a-hotspot). Fresh agent-only staging, direct IPv4 cable pairing, native hotspot provisioning, a phone joining the hotspot, and cold-boot recovery still need separate physical G1 qualification. No motion commands were issued. Keep identifiers, credentials, cards and logs private.
 
 ## Physical H2 Plus pilot · December 16, 2026
 
@@ -41,11 +43,11 @@ ARM64 lab results were collected using a disposable Ubuntu 24.04 VM, v1.3.1, Net
 - A second simulated G2 companion passed the station's SSH host pin, probe, approval and receipt sequence on a loopback-only test target. Card copies matched and used mode 0600. The systemd condition kept the simulated warehouse Wi-Fi connected. After a separate start away from it, the client joined the new AP and reached the portal.
 - No guest cloud credentials were provided. The simulated G2 was a Linux companion, with no physical AgiBot involved.
 - A temporary offline image tree was prepared with the real offline package and its service link was verified. The supplier image has not been booted on hardware.
-- Mac launchd registered the per-user queue, completed multiple runs with an empty inbox and returned exit 0. The pilot's actual transfer used DWService. Live SSH enrollment of a new arrival on this Mac remains to be exercised.
+- Mac launchd registered the per-user queue, completed multiple runs with an empty inbox and returned exit 0. The H2 Plus transfer used DWService. Automatic SSH staging of a fresh physical arrival remains to be exercised.
 
 ## Software checks
 
-The automated suite covers isolated operator accounts, session expiry, private file permissions, approvals, SSH host-key checking, queue retries, offline setup, board and adapter filtering, guard behavior, rollback, card rendering and read-only MCP. Run the commands in the [build instructions](README.md#rebuild-and-verify) for the exact release. Tests use temporary stations and mocked or isolated targets. They do not qualify a physical G1 or AgiBot.
+The automated suite covers isolated operator accounts, session expiry, private file permissions, approvals, SSH host-key checking, queue retries, offline setup, board and adapter filtering, guard behavior, rollback, card rendering and read-only MCP. Fixture checks also cover agent-only staging, paired-device recognition, rechecking hardware after installation, skipped or failed transfers, hidden credential input and refusal to overwrite a claim. Run the commands in the [build instructions](README.md#rebuild-and-verify) for the exact release. Tests use temporary stations and mocked or isolated targets. Hardware evidence is limited to the pilots described above. No physical AgiBot was tested.
 
 A browser check on an isolated local station exercised registration, saved SSH defaults, USB download, profile editing, sign-out, login, refresh and quit. The sample customer handout fit on one A4 or US Letter page when rendered digitally. A QR reader decoded the fictional Wi-Fi payload. A physical print remains untested.
 

@@ -75,6 +75,26 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(result["profile"], PROFILE)
         return result["token"]
 
+    def test_quit_responds_before_stopping_the_server(self):
+        token = self.register()
+        events = []
+        stopped = threading.Event()
+        send = app.Handler.send_body
+
+        def record_reply(handler, data, *args, **kwargs):
+            send(handler, data, *args, **kwargs)
+            events.append("sent")
+
+        def record_shutdown():
+            events.append("shutdown")
+            stopped.set()
+
+        with patch.object(self.server, "shutdown", side_effect=record_shutdown), patch.object(
+                app.Handler, "send_body", record_reply):
+            self.assertEqual(self.request("/api/quit", {}, token), {"closed": True})
+            self.assertTrue(stopped.wait(3))
+        self.assertEqual(events, ["sent", "shutdown"])
+
     def test_loopback_startup_never_waits_for_network_name_resolution(self):
         with patch('socket.getfqdn', side_effect=AssertionError('Unexpected DNS lookup')):
             with app.Server(('127.0.0.1', 0), app.Handler) as server:

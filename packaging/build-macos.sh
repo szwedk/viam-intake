@@ -14,9 +14,18 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/robostore-build.XXXXXXXX")"
 work="$(cd "$work" && pwd -P)"
 export INTAKE_ARTWORK="$work/art" PYINSTALLER_CONFIG_DIR="$work/cache"
 mounted=0
+detach_image() {
+    # macOS may briefly hold the app executable after the test exits.
+    local delay
+    for delay in 1 2 3 5 8; do
+        if hdiutil detach -quiet "$work/mount"; then mounted=0; return 0; fi
+        sleep "$delay"
+    done
+    return 1
+}
 cleanup() {
     if [[ "$mounted" == 1 ]]; then
-        hdiutil detach "$work/mount" -quiet || { echo "Unmount $work/mount to finish cleanup." >&2; return; }
+        detach_image || { echo "Unmount $work/mount to finish cleanup." >&2; return; }
     fi
     rm -rf -- "$work"
 }
@@ -40,8 +49,7 @@ hdiutil attach -quiet -readonly -nobrowse -mountpoint "$work/mount" "$work/$base
 mounted=1
 [[ "$(readlink "$work/mount/Applications")" == /Applications ]]
 "$py" -I packaging/verify.py "$work/mount/$name.app"
-hdiutil detach -quiet "$work/mount"
-mounted=0
+detach_image
 (
     cd "$work"
     shasum -a 256 "$base.dmg" > "$base.dmg.sha256"

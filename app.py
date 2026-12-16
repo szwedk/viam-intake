@@ -275,8 +275,14 @@ class Handler(BaseHTTPRequestHandler):
                     raise station.Rejected('Wait for the current intake to finish.')
                 c.stopping.set()
                 c.wake.set()
-                threading.Thread(target=self.server.shutdown,daemon=True).start()
-                result = {'closed': True}
+                # An HTTP handler runs on its own thread. Finish the response before
+                # releasing the main loop so the packaged process cannot exit mid-reply.
+                try:
+                    self.send_body({'closed': True})
+                    self.wfile.flush()
+                finally:
+                    self.server.shutdown()
+                return
             else:
                 return self.send_body({},code=404)
             self.send_body(result)

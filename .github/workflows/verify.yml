@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Optional new release on main, e.g. v1.0.0. Leave blank to build and test only.'
+        description: 'Optional new release on main, e.g. v1.0.1. Leave blank to build and test only.'
         required: false
         type: string
         default: ''

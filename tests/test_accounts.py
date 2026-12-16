@@ -75,6 +75,14 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(result["profile"], PROFILE)
         return result["token"]
 
+    def test_loopback_startup_never_waits_for_network_name_resolution(self):
+        with patch('socket.getfqdn', side_effect=AssertionError('Unexpected DNS lookup')):
+            with app.Server(('127.0.0.1', 0), app.Handler) as server:
+                self.assertEqual(server.server_name, '127.0.0.1')
+                self.assertGreater(server.server_port, 0)
+            with self.assertRaisesRegex(ValueError, 'local connections'):
+                app.Server(('0.0.0.0', 0), app.Handler)
+
     def test_bootstrap_is_required_and_never_authorizes_a_job(self):
         self.assertFalse(self.request("/health")["registered"])
         for token in (None, "wrong", self.bootstrap):

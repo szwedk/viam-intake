@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+from socketserver import TCPServer
 import sys
 import threading
 import time
@@ -25,7 +26,7 @@ WEB = BASE / 'web'
 OFFLINE = BASE / 'dist' / receive_g1.BUNDLE
 ONLINE = BASE / 'dist/RoboStore-Viam.pyz'
 PORT = 8731
-VERSION = '1.0.0'
+VERSION = '1.0.1'
 MIME = {'.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
         '.woff2': 'font/woff2', '.css': 'text/css', '.html': 'text/html',
         '.js': 'application/javascript', '.txt': 'text/plain'}
@@ -290,6 +291,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer asks DNS for the machine's name. A loopback-only app needs
+        # no reverse lookup, which can block the first Mac launch for 40 seconds.
+        if self.server_address[0] != '127.0.0.1':
+            raise ValueError('Intake accepts only local connections.')
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
     def get_request(self):
         client, addr = super().get_request()
         client.settimeout(25)

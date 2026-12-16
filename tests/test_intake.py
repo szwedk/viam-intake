@@ -1,0 +1,144 @@
+"""Check device selection, data protection and the staging boundary without root."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import guard
+import intake
+import release
+
+
+JOB = dict(profile="h2-plus-pc2", model="H2 Plus", serial="TEST-001",
+           interface="wlan0", device_id="123456abcdef")
+INFO = dict(arch="x86_64", hostname="unitree-H2-pc2", cpu="Intel(R) Core(TM) i7-1355U",
+            nm_version="1.36.6", device_id=JOB["device_id"], has_viam=False,
+            wifi=[dict(interface="wlan0", state="connected", ap=True)])
+
+
+class IntakeTests(unittest.TestCase):
+    def test_hardware_checks(self):
+        self.assertTrue(intake.validate(JOB, INFO)["ap"])
+        for info in (dict(arch="aarch64"), dict(hostname="unitree-H2-pc1"), dict(cpu="i5-1255U"),
+                     dict(device_id="123456abcdee"), dict(nm_version="1.28.5"), dict(wifi=[]),
+                     dict(wifi=[dict(interface="wlan0", state="unmanaged", ap=True)]),
+                     dict(wifi=[dict(interface="wlan0", state="connected", ap=False)])):
+            with self.subTest(info=info), self.assertRaises(ValueError):
+                intake.validate(JOB, {**INFO, **info})
+
+    def test_wrong_role_or_untrusted_identifiers(self):
+        for job in (dict(serial="../../etc"), dict(interface="wlan0\nExecStart"), dict(profile="pc1"),
+                    dict(model="Other"), dict(profile="unitree-dev"), dict(model="X2", profile="agibot-dev")):
+            with self.subTest(job=job), self.assertRaises(ValueError):
+                intake.validate({**JOB, **job}, INFO)
+        info = {**INFO, "hostname": "devkit", "arch": "aarch64", "cpu": "ARM"}
+        for model in ("X2", "AgiBot X2 Ultra", "A3"):
+            with self.assertRaises(ValueError):
+                intake.validate({**JOB, "profile": "agibot-dev", "model": model}, info)
+            intake.validate({**JOB, "profile": "agibot-companion", "model": model}, info)
+
+    def test_companion_cannot_substitute_for_an_identifiable_pc2(self):
+        for profile in ('unitree-companion', 'agibot-companion'):
+            for info in (INFO, {**INFO, 'hostname':'ubuntu', 'pc2_ethernet':True}):
+                with self.assertRaisesRegex(ValueError, 'Onboard PC2'):
+                    intake.validate({**JOB, 'profile':profile}, info)
+
+    def test_private_unclaimed_defaults(self):
+        values = [intake.defaults({**JOB, "model": "A" * 40}) for i in range(50)]
+        networks = [cfg["network_configuration"] for cfg in values]
+        for cfg, net in zip(values, networks):
+            self.assertNotIn("cloud", cfg)
+            self.assertNotIn("additional_networks", cfg)
+            self.assertNotIn("fragment_id", net)
+            self.assertTrue(cfg["advanced_settings"]["disable_system_configuration"])
+            self.assertTrue(net["disable_bt_provisioning"])
+            self.assertFalse(net["disable_wifi_provisioning"])
+            self.assertFalse(net["device_reboot_after_offline_minutes"])
+            self.assertLessEqual(len(net["hotspot_ssid"].encode()), 32)
+            self.assertGreaterEqual(len(net["hotspot_password"]), 16)
+        self.assertEqual(len({v["hotspot_password"] for v in networks}), 50)
+        self.assertEqual(len({v["hotspot_ssid"] for v in networks}), 50)
+
+    def test_bad_download_stops_before_install(self):
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            release.checked(b"truncated", release.SHA['x86_64'])
+        with patch('intake.binary') as dl, patch('intake.present', return_value=False):
+            with self.assertRaisesRegex(ValueError, 'Existing Viam'):
+                intake.stage(JOB, {**INFO, "has_viam": True}, None)
+            dl.assert_not_called()
+
+    def test_guard_skips_factory_only_while_unclaimed(self):
+        with patch('guard.active_uuid', return_value='warehouse'), patch('guard.Path.exists', return_value=False):
+            self.assertFalse(guard.should_start('wlan0', release.digest(b'warehouse'), 0))
+            self.assertTrue(guard.should_start('wlan0', release.digest(b'other'), 0))
+        with patch('guard.active_uuid', return_value='--'), patch('guard.Path.exists', return_value=False):
+            self.assertTrue(guard.should_start('wlan0', release.digest(b'warehouse'), 0))
+        with patch('guard.Path.exists', return_value=True), patch('guard.active_uuid') as query:
+            self.assertTrue(guard.should_start('wlan0', release.digest(b'warehouse'), 0))
+            query.assert_not_called()
+
+    def test_guard_retries_a_late_radio_and_fails_closed_on_unknown_state(self):
+        protected = release.digest(b'warehouse')
+        with patch('guard.Path.exists', return_value=False), patch('guard.time.sleep'):
+            for uuid, expected in [('warehouse', False), ('--', True)]:
+                with patch('guard.active_uuid', side_effect=[OSError(), uuid]), patch(
+                        'guard.time.monotonic', side_effect=[0, 1, 46]):
+                    self.assertIs(guard.should_start('wlan0', protected), expected)
+            with patch('guard.active_uuid', side_effect=OSError()), self.assertRaisesRegex(
+                    RuntimeError, 'provisioning radio'):
+                guard.should_start('wlan0', protected, wait=0)
+
+    def test_secure_write_and_no_overwrite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'private'
+            intake.write_new(path, b'first', 0o600)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(FileExistsError):
+                intake.write_new(path, b'second', 0o600)
+            link = path.with_name('link')
+            link.symlink_to(path)
+            with self.assertRaises(FileExistsError):
+                intake.write_new(link, b'other', 0o600)
+            self.assertEqual(path.read_bytes(), b'first')
+
+    def test_staging_rollback_if_systemd_fails(self):
+        with tempfile.TemporaryDirectory() as tmp, patch('intake.check_network'), \
+                patch('intake.obstacles', return_value=False), patch('intake.binary', return_value=b'agent'), \
+                patch('guard.active_uuid', return_value='12345678-1234-1234-1234-123456789abc'):
+            root = Path(tmp)
+            paths = dict(STATE=root/'state', VIAM=root/'viam', DEFAULTS=root/'defaults.json',
+                         CARD=root/'state/card', RECEIPT=root/'state/receipt',
+                         DROPIN=root/'drop-in', SERVICE=root/'lib/agent.service', CLOUD=root/'claim')
+            calls = []
+            def run(*args):
+                calls.append(args)
+                if args[1] == 'enable':
+                    raise ValueError("enable failed")
+                return ''
+            with patch.multiple(intake, **paths), patch('intake.run', side_effect=run), \
+                    patch('intake.prop', side_effect=lambda _, p: str(paths["SERVICE"]) if p == "FragmentPath" else "inactive"):
+                from unittest.mock import Mock
+                kit = Mock()
+                kit.read.return_value = b'fixture'
+                with self.assertRaisesRegex(ValueError, 'enable failed'):
+                    intake.stage(JOB, INFO, kit)
+            for p in paths.values():
+                self.assertFalse(p.exists())
+            self.assertFalse(any('start' in args or '--now' in args for args in calls))
+
+    def test_refuse_conflicting_networks(self):
+        def cmd(*args):
+            if args[0] == 'ip':
+                return json.dumps([{'dst':'10.42.0.0/16'}])
+            if args[1] == 'radio':
+                return 'enabled'
+            return ''
+        with patch('intake.run', side_effect=cmd), patch('intake.prop', return_value='inactive'), \
+                patch('intake.shutil.which', return_value='/usr/sbin/dnsmasq'):
+            with self.assertRaisesRegex(ValueError, 'subnet'):
+                intake.check_network()
+
+
+if __name__ == '__main__':
+    unittest.main()

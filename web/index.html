@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Robot intake · RoboStore</title>
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="brand"><img src="/robostore-logo-black.png" width="139" alt="RoboStore"><span>Intake</span></div>
+    <nav aria-label="Station"><a class="guide" href="https://github.com/szwedk/viam-intake/blob/main/HANDOFF.md" target="_blank" rel="noopener">Operator guide ↗</a>
+      <button id="profileOpen" class="quiet" hidden>Operator profile</button>
+      <button id="logout" class="quiet" hidden>Sign out</button>
+    </nav>
+  </div>
+</header>
+<main>
+  <p id="loading" role="status">Opening the local station…</p>
+  <noscript>Enable JavaScript to open the receiving station.</noscript>
+  <section id="auth" hidden>
+    <div class="showcase">
+      <div class="tag"><span></span>Receiving station</div>
+      <img src="/g1.jpg" alt="Unitree G1 humanoid robot">
+      <div class="caption"><b>Unitree G1</b><span>EDU · PC2 setup</span></div>
+    </div>
+    <div class="formWrap">
+      <h1 id="authTitle">Set up your station</h1>
+      <p id="authIntro">Create a local operator profile for this computer. Customers use their own Viam accounts.</p>
+      <form id="authForm" method="post">
+        <div class="pair" id="operator">
+          <label>Your name<input name="name" autocomplete="name" required maxlength="80"></label>
+          <label>Station name<input name="station" required maxlength="80" autocomplete="off" placeholder="Receiving 01"></label>
+        </div>
+        <label>Work email<input type="email" name="email" autocomplete="username" required maxlength="254"></label>
+        <label id="passwordLabel"><span id="passwordText">Create a local password</span><input type="password" name="password" autocomplete="new-password" required minlength="12" maxlength="256" aria-describedby="passwordHint"></label>
+        <small id="passwordHint">Use at least 12 characters and a password unique to this station.</small>
+        <details id="defaults">
+          <summary>SSH defaults <span>Optional</span></summary>
+          <div class="pair">
+            <label>SSH username<input name="user" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+            <label>Key filename<input name="key" maxlength="101" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+          </div>
+          <small>Enter only the filename in ~/.ssh. Keep the key on this computer.</small>
+        </details>
+        <p id="authError" class="error" role="alert" hidden></p>
+        <button id="authAction" type="submit" class="primary">Create profile</button>
+        <button id="cancelEdit" type="button" class="quiet" hidden>Back to intake</button>
+      </form>
+      <p class="privacy" id="privacy">Your profile stays on this computer. Use a separate operating system login for each operator.</p>
+    </div>
+  </section>
+
+  <section id="home" hidden>
+    <div class="mast">
+      <div>
+        <div class="tag"><span></span><b id="stationName"></b></div>
+        <h1>Receive a robot</h1>
+        <p>Keep the robot parked. Confirm the chassis serial and the development computer before installing Viam.</p>
+      </div>
+    </div>
+    <div class="choices">
+      <section class="route usb">
+        <div class="routecopy">
+          <span class="eyebrow">Local console · USB</span>
+          <h2>New G1 EDU</h2>
+          <p>Run the offline installer on an authorized Orin NX PC2. No SSH setup required.</p>
+          <button id="usbOpen" class="primary">Open G1 setup <span aria-hidden="true">→</span></button>
+        </div>
+        <img src="/g1.jpg" alt="">
+      </section>
+      <section class="route remote">
+        <div class="routecopy">
+          <span class="eyebrow">Network · SSH</span>
+          <h2>Approved computer</h2>
+          <p>Verify an authorized Unitree or AgiBot computer, then queue the install on this station.</p>
+          <button id="sshOpen" class="dark">Check a computer <span aria-hidden="true">→</span></button>
+        </div>
+      </section>
+    </div>
+    <p class="note">Standard G1? Use a qualified Linux companion. Joining Wi-Fi alone doesn’t grant installation access.</p>
+    <section class="queue">
+      <div class="queueHead"><h2>SSH queue</h2><div><span id="queueState" role="status"></span><button id="refresh" class="quiet">Refresh</button></div></div>
+      <p id="queueError" role="alert" class="error" hidden></p>
+      <p id="empty">No SSH jobs yet. USB installs save the setup card directly on PC2.</p>
+      <div id="rows"></div>
+      <p class="note" id="queueHint" hidden>Pending jobs retry every 30 seconds. Inspect held jobs locally. Staged means the agent is installed and waiting for a later boot.</p>
+    </section>
+  </section>
+</main>
+<footer>
+  <span id="version">Local station</span>
+  <div><a target="_blank" rel="noopener" href="https://app.viam.com/">Viam ↗</a><a target="_blank" rel="noopener" href="https://www.dwservice.net/en/home.html">DWService ↗</a><a target="_blank" rel="noopener" href="https://github.com/szwedk/viam-intake/releases/latest">Updates ↗</a><button id="quit" class="quiet" hidden>Quit station</button></div>
+</footer>
+
+<dialog id="usbDialog" aria-labelledby="usbTitle">
+  <div class="top"><span class="eyebrow">Unitree G1 EDU</span><button class="close" aria-label="Close">×</button></div>
+  <h2 id="usbTitle">Set up PC2 from USB</h2>
+  <ol>
+    <li><strong>Confirm the development computer.</strong> Use the EDU’s authorized Orin NX PC2. Never run this on a motion controller.</li>
+    <li><strong>Copy the extracted folder to PC2.</strong> Use a trusted USB drive or an approved admin session.<a href="/G1-Setup.zip" class="primary" download>Download G1 setup ↓</a></li>
+    <li><strong>Open a terminal inside G1-Setup on PC2.</strong> Run this command, confirm the radio, scan the serial and type <b>APPROVE</b>.<div class="command"><code id="command">sudo /usr/bin/python3 -I receive_g1.py</code><button id="copy" class="quiet">Copy</button></div></li>
+    <li><strong>Wait for “staged”.</strong> Print the private card at <code>/var/lib/robostore-viam/customer-card.html</code> on PC2 and match it to the box. Remove factory access before shipping.</li>
+  </ol>
+  <a href="https://github.com/szwedk/viam-intake/blob/main/G1.md" target="_blank" rel="noopener">Hardware checks and first boot ↗</a>
+</dialog>
+<dialog id="sshDialog" aria-labelledby="sshTitle">
+  <div class="top"><span class="eyebrow">Approved SSH</span><button class="close" aria-label="Close">×</button></div>
+  <h2 id="sshTitle">Check a computer</h2>
+  <form id="sshForm" method="post" autocomplete="off">
+    <label>Computer role<select name="profile">
+      <option value="unitree-dev">Unitree development computer</option>
+      <option value="h2-plus-pc2">Unitree H2 Plus · PC2</option>
+      <option value="agibot-dev">AgiBot development computer</option>
+      <option value="unitree-companion">Unitree · external companion</option>
+      <option value="agibot-companion">AgiBot · external companion</option>
+    </select></label>
+    <div class="pair"><label>Model<input name="model" value="G1 EDU" required maxlength="40"></label><label>Chassis serial<input name="serial" required maxlength="48" autocapitalize="off" spellcheck="false"></label></div>
+    <label>Computer hostname or Wi-Fi IP<input name="host" required maxlength="253" autocapitalize="off" spellcheck="false"></label>
+    <div class="pair"><label>SSH username<input name="user" required maxlength="32" autocapitalize="off" spellcheck="false"></label><label>Key filename in ~/.ssh<input name="key" required maxlength="101" autocapitalize="off" spellcheck="false"></label></div>
+    <label>Public host key<textarea name="host_key" required rows="2" maxlength="1024" placeholder="ssh-ed25519 …" autocapitalize="off" spellcheck="false"></textarea></label>
+    <small>Get the public key from /etc/ssh/ssh_host_ed25519_key.pub on the verified computer. Never paste private keys or passwords.</small>
+    <label class="check"><input name="verified" type="checkbox" required>I matched this public key and computer role to the physical robot.</label>
+    <button class="dark" type="submit">Check computer</button>
+  </form>
+  <form id="approveForm" method="post" hidden autocomplete="off">
+    <dl id="machine"></dl>
+    <label>Wi-Fi adapter<select name="interface"></select></label>
+    <p>Confirm the device ID and adapter against the computer. An approved job can run automatically when the computer connects.</p>
+    <label>Type APPROVE to queue the installation<input name="confirm" required pattern="APPROVE" autocomplete="off"></label>
+    <button class="primary" type="submit">Queue installation</button>
+    <button class="quiet" type="button" id="back">Back to details</button>
+  </form>
+  <p id="sshError" class="error" role="alert" hidden></p>
+</dialog>
+</body>
+</html>

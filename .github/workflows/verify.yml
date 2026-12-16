@@ -1,0 +1,166 @@
+name: Verify and package
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional new release on main, e.g. v1.0.0. Leave blank to build and test only.'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    name: Linux installers and portable kits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - id: version
+        name: Check privacy and match the dashboard version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          displayed="$(python -I .github/preflight.py)"
+          if [[ -n "$VERSION" ]]; then
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]] ||
+              { echo "Select main to publish a release."; exit 1; }
+            [[ "${VERSION#v}" == "$displayed" ]] ||
+              { echo "Requested version must match app.py VERSION ($displayed)."; exit 1; }
+          fi
+          echo "number=$displayed" >> "$GITHUB_OUTPUT"
+      - name: Build both pinned Linux installers
+        run: |
+          python -m pip install --only-binary=:all: -r requirements.txt
+          python build.py
+          python build.py --offline
+          python -I packaging/verify.py
+      - name: Test intake, dashboard and MCP without hardware
+        run: |
+          node --check web/app.js
+          python -m unittest discover -s tests -v
+          python app.py --self-test
+      - name: Verify the portable dashboard and offline G1 USB kit
+        run: |
+          python package.py
+          python -I .github/verify-kits.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: intake-linux
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            dist/RoboStore-Viam.pyz
+            dist/RoboStore-Viam.pyz.sha256
+            dist/RoboStore-Viam-offline.pyz
+            dist/RoboStore-Viam-offline.pyz.sha256
+            dist/RoboStore-Viam-Kit.zip
+            dist/RoboStore-Viam-Kit.zip.sha256
+            dist/G1-Setup.zip
+            dist/G1-Setup.zip.sha256
+
+  macos:
+    name: macOS ${{ matrix.cpu }} disk image
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            cpu: arm64
+            python_arch: arm64
+          - runner: macos-15-intel
+            cpu: x86_64
+            python_arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+          architecture: ${{ matrix.python_arch }}
+      - name: Retrieve the tested Linux payloads
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: intake-linux
+          path: dist
+      - name: Build, mount and test the native app and MCP executable
+        env:
+          EXPECTED_CPU: ${{ matrix.cpu }}
+          RELEASE_VERSION: ${{ needs.linux.outputs.version }}
+          INTAKE_BUILD: ${{ github.run_number }}
+          DMG_ONLY: '1'
+        run: |
+          [[ "$(python -c 'import platform; print(platform.machine())')" == "$EXPECTED_CPU" ]]
+          if [[ -n "$RELEASE_VERSION" ]]; then export INTAKE_VERSION="$RELEASE_VERSION"; fi
+          PYTHON="$(command -v python)" bash packaging/build-macos.sh
+          (cd dist && shasum -a 256 -c "RoboStore-Intake-macOS-$EXPECTED_CPU.dmg.sha256")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: intake-macos-${{ matrix.cpu }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            dist/RoboStore-Intake-macOS-${{ matrix.cpu }}.dmg
+            dist/RoboStore-Intake-macOS-${{ matrix.cpu }}.dmg.sha256
+
+  publish:
+    name: Publish a new release on explicit manual request
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.version != ''
+    needs: [linux, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency: publish-viam-intake
+    permissions:
+      contents: write
+    steps:
+      # No source checkout or artifact execution in the write-enabled job.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: intake-*
+          merge-multiple: true
+          path: release
+      - name: Verify all six files and attach their checksums to a new release
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.linux.outputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          assets=()
+          for file in RoboStore-Viam{,-offline}.pyz RoboStore-Viam-Kit.zip G1-Setup.zip \
+                      RoboStore-Intake-macOS-{arm64,x86_64}.dmg; do
+            [[ -s "$file" && -s "$file.sha256" && ! -L "$file" && ! -L "$file.sha256" ]]
+            [[ "$(sha256sum "$file")" == "$(cat "$file.sha256")" ]] ||
+              { echo "Checksum mismatch for $file"; exit 1; }
+            assets+=("$file" "$file.sha256")
+          done
+          tag="v$VERSION"
+          refs="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref')"
+          if grep -Fxq "refs/tags/$tag" <<< "$refs"; then
+            echo "Tag $tag already exists. Choose a new release version."
+            exit 1
+          fi
+          gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "RoboStore Intake $tag" \
+            --notes "Choose arm64 for Apple silicon or x86_64 for Intel. Mac builds are ad hoc signed and have no Apple notarization. The portable kit includes the dashboard. G1-Setup.zip is for an authorized G1 EDU development computer. Verify the matching SHA-256 file before use."

@@ -1,0 +1,329 @@
+"""Install an unclaimed Viam agent on a qualified Linux development computer."""
+import argparse
+import contextlib
+import fcntl
+import ipaddress
+import json
+import os
+import platform
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+import card
+import guard
+from receive_g1 import hardware_fields, validate_g1
+from release import VERSION, SHA, binary, digest
+
+PROFILES = ('h2-plus-pc2', 'unitree-dev', 'agibot-dev', 'unitree-companion', 'agibot-companion')
+STATE = Path('/var/lib/robostore-viam')
+DEFAULTS = Path('/etc/viam-defaults.json')
+VIAM = Path('/opt/viam')
+SERVICE = Path('/usr/local/lib/systemd/system/viam-agent.service')
+DROPIN = Path('/etc/systemd/system/viam-agent.service.d')
+CLOUD = Path('/etc/viam.json')
+RECEIPT = STATE / 'receipt.json'
+CARD = STATE / 'customer-card.html'
+UNIT = b'''[Unit]
+Description=Viam Services Agent
+After=NetworkManager.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=root
+Restart=always
+RestartSec=5
+TimeoutSec=240
+ExecStart=/opt/viam/bin/viam-agent --config /etc/viam.json --enable-networking
+KillMode=mixed
+FinalKillSignal=SIGKILL
+
+[Install]
+WantedBy=multi-user.target
+'''
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def run(*args):
+    p = subprocess.run(args, capture_output=True, text=True, timeout=30)
+    require(p.returncode == 0, f'Check failed: {args[0]} {args[1]} (exit {p.returncode})')
+    return p.stdout.strip()
+
+
+def prop(service, name):
+    return run('systemctl', 'show', service, '--property=' + name, '--value')
+
+
+def present(path):
+    return os.path.lexists(path)
+
+
+def obstacles():
+    paths = [CLOUD, CLOUD.with_suffix('.json.old'), Path('/etc/viam-provisioning.json'),
+             Path('/usr/local/bin/viam-server'), Path('/usr/bin/viam-server'),
+             Path('/etc/NetworkManager/dnsmasq-shared.d/80-viam.conf'),
+             Path('/etc/NetworkManager/conf.d/80-viam.conf'),
+             Path('/etc/viam-agent.json'), Path('/root/.viam/cached_cloud_config')]
+    return any(present(p) for p in paths) or prop('viam-server.service', 'LoadState') != 'not-found'
+
+
+def inventory():
+    require(platform.system() == 'Linux' and Path('/run/systemd/system').is_dir(),
+            'Linux with systemd is required on the target.')
+    machine = Path('/etc/machine-id').read_bytes()
+    require(re.fullmatch(rb'[0-9a-f]{32}', machine.strip()), 'Missing Linux machine identity')
+    cpu = re.search(r'^(?:model name|Hardware)\s*:\s*(.+)$', Path('/proc/cpuinfo').read_text(), re.M)
+    require(prop('NetworkManager.service', 'ActiveState') == 'active', 'NetworkManager must be active')
+    version = run('nmcli', '-g', 'VERSION', 'general')
+    wifi = []
+    ethernet = []
+    for line in run('nmcli', '-t', '-f', 'DEVICE,TYPE,STATE', 'device', 'status').splitlines():
+        iface, kind, state = line.split(':', 2)
+        if kind == 'ethernet':
+            ethernet.append(iface)
+        if kind == 'wifi':
+            ap = run('nmcli', '-g', 'WIFI-PROPERTIES.AP', 'device', 'show', iface)
+            wifi.append(dict(interface=iface, state=state, ap=(ap == 'yes')))
+    return dict(hostname=platform.node(), arch=platform.machine(), device_id=digest(machine)[:12],
+                nm_version=version, wifi=wifi, cpu=cpu[1] if cpu else 'unknown',
+                has_viam=any(present(p) for p in (CLOUD, DEFAULTS, VIAM, RECEIPT)) or
+                prop('viam-agent.service', 'LoadState') != 'not-found' or obstacles(),
+                **hardware_fields(ethernet, run))
+
+
+def validate(job, info):
+    require(job['profile'] in PROFILES, 'An approved development PC or companion is required')
+    require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._+-]{0,39}', job['model']), 'Invalid model')
+    require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,47}', job['serial']), 'Invalid unit ID')
+    require(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}', job['interface']), 'Invalid interface')
+    require(re.fullmatch(r'[0-9a-f]{12}', job['device_id']) and job['device_id'] == info['device_id'],
+            'Linux device ID mismatch. Verify the computer before enrolling.')
+    require(info['arch'] in SHA, 'Unsupported Linux architecture')
+    profile = job['profile']
+    model = re.sub('[^a-z0-9+]', '', job['model'].lower())
+    hostname = info['hostname'].lower().split('.')[0]
+    require(not re.search(r'(^|[-_])(pc[-_]?1|mcu|mdu|motion|controller|sport)([-_]|$)', hostname),
+            'Platform or motion computer excluded')
+    if profile.endswith('-companion'):
+        require(hostname != 'unitree-h2-pc2' and not info.get('pc2_ethernet'),
+                'Onboard PC2 detected. Verify the role and select the specific developer profile.')
+    if profile == 'h2-plus-pc2':
+        require(model in ('h2plus', 'h2+') and info['arch'] == 'x86_64'
+                and 'i7-' in info['cpu'].lower() and hostname == 'unitree-h2-pc2',
+                'H2 Plus requires the verified Intel i7 PC2 user-development computer')
+    if profile.endswith('-dev'):
+        if info.get('pc2_ethernet') or model.startswith(('unitreeg1', 'g1')) or re.search(r'(^|[-_])g1([-_]|$)', hostname):
+            require(profile == 'unitree-dev' and model in ('g1edu', 'unitreeg1edu'),
+                    'Only a verified G1 EDU PC2 supports onboard G1 intake')
+            validate_g1(info)
+        require('h2plus' not in model and 'h2+' not in model and 'h2' not in hostname,
+                'Use the specific H2 Plus PC2 profile')
+        require(not re.search(r'(?:agibot)?(?:x2|a3)', model),
+                'Use a dedicated companion for this restricted model')
+    version = re.match(r'^(\d+)\.(\d+)', info['nm_version'])
+    require(version and tuple(map(int, version.groups())) >= (1, 30), 'NetworkManager 1.30+ required')
+    adapter = next((w for w in info['wifi'] if w['interface'] == job['interface']), None)
+    require(adapter and adapter['ap'] and adapter['state'] in ('connected', 'disconnected'),
+            'Select a managed, available, AP-capable Wi-Fi interface')
+    return adapter
+
+
+def check_network():
+    require(shutil.which('dnsmasq'), 'dnsmasq is required for NetworkManager shared mode')
+    require(run('nmcli', 'radio', 'wifi') == 'enabled', 'Wi-Fi radio disabled')
+    require(prop('hostapd.service', 'ActiveState') == 'inactive', 'An existing hotspot service is active')
+    for line in run('nmcli', '-t', '-f', 'UUID,TYPE', 'connection', 'show', '--active').splitlines():
+        uid, kind = line.split(':', 1)
+        if kind in ('wifi', '802-11-wireless'):
+            mode = run('nmcli', '-g', '802-11-wireless.mode', 'connection', 'show', 'uuid', uid)
+            require(mode in ('', 'infrastructure'), 'A Wi-Fi AP or peer connection is already active')
+    subnet = ipaddress.ip_network('10.42.0.0/24')
+    for route in json.loads(run('ip', '-j', '-4', 'route', 'show', 'table', 'all')):
+        dst = route.get('dst', 'default')
+        if dst != 'default':
+            require(not ipaddress.ip_network(dst, strict=False).overlaps(subnet),
+                    'The Viam 10.42.0.0/24 subnet conflicts with an existing route')
+    for line in run('ss', '-H', '-lntu').splitlines():
+        fields = line.split()
+        address, port = fields[4].rsplit(':', 1)
+        if address.split('%')[0] in ('*', '0.0.0.0', '[::]', '10.42.0.1'):
+            busy = {'tcp': ('53', '80', '4772'), 'udp': ('53', '67')}.get(fields[0], ())
+            require(port not in busy, 'Conflicting network listener on port ' + port)
+    require(shutil.disk_usage('/opt').free > 512 * 1024**2, 'Less than 512 MiB free on /opt')
+
+
+def defaults(job):
+    short = ''.join(x for x in job['model'] if x.isalnum())[:10] or 'Robot'
+    alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+    return {
+        'advanced_settings': {'disable_system_configuration': True},
+        'system_configuration': {'forward_system_logs': 'disable'},
+        'network_configuration': {
+            'manufacturer': 'RoboStore', 'model': job['model'],
+            'hotspot_interface': job['interface'], 'hotspot_prefix': 'RoboStore',
+            'hotspot_ssid': 'RoboStore-' + short + '-' + secrets.token_hex(4).upper(),
+            'hotspot_password': ''.join(secrets.choice(alphabet) for _ in range(18)),
+            'disable_captive_portal_redirect': False, 'disable_bt_provisioning': True,
+            'disable_wifi_provisioning': False, 'bluetooth_trust_all': False,
+            'turn_on_hotspot_if_wifi_has_no_internet': False,
+            'offline_before_starting_hotspot_minutes': 2, 'device_reboot_after_offline_minutes': 0,
+        }
+    }
+
+
+def dropin(interface, protected):
+    # The drop-in survives updates of the vendor unit, including an upstream --install.
+    unit = '''[Unit]
+After=NetworkManager-wait-online.service
+
+[Service]
+UMask=0077
+ExecStart=
+ExecStart=/opt/viam/bin/viam-agent --config /etc/viam.json --enable-networking
+'''
+    if protected:
+        unit += f'ExecCondition=/usr/bin/python3 -I {STATE}/guard.py {interface} {protected}\n'
+    return unit.encode()
+
+
+def packed(data):
+    return (json.dumps(data, sort_keys=True, indent=2) + '\n').encode()
+
+
+def write_new(path, data, mode):
+    # Link into place without ever following or replacing an existing destination.
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        try:
+            f.write(data)
+            f.flush()
+            os.fchmod(f.fileno(), mode)
+            os.fsync(f.fileno())
+            os.link(f.name, path)
+        finally:
+            os.unlink(f.name)
+
+
+def verify(job, arch):
+    require(not present(CLOUD) and not obstacles(), 'Existing Viam state or a customer claim detected')
+    require(RECEIPT.is_file() and not RECEIPT.is_symlink(), 'Missing local receipt')
+    r = json.loads(RECEIPT.read_text())
+    require(r['job'] == job and r['agent_sha256'] == SHA[arch], 'Different installation already present')
+    for target, expected in r['files'].items():
+        path = Path(target)
+        require(not path.is_symlink() and path.stat().st_uid == 0 and
+                path.stat().st_mode & 0o777 == expected['mode'] and
+                digest(path.read_bytes()) == expected['sha256'], 'Staged file changed: ' + path.name)
+    require(digest((VIAM / 'bin/viam-agent').read_bytes()) == SHA[arch], 'Installed agent changed')
+    require(run('systemctl', 'is-enabled', 'viam-agent.service') == 'enabled', 'Agent is not enabled')
+    require(prop('viam-agent.service', 'ActiveState') == 'inactive', 'Agent is no longer staged')
+    require(prop('viam-agent.service', 'FragmentPath') == str(SERVICE), 'Unexpected service definition')
+    require(str(DROPIN / '50-robostore.conf') in prop('viam-agent.service', 'DropInPaths'),
+            'Missing service safeguards')
+    require('--enable-syscfg' not in prop('viam-agent.service', 'ExecStart'), 'Unexpected system management')
+    return r
+
+
+def stage(job, info, bundle):
+    adapter = validate(job, info)
+    arch = info['arch']
+    if present(RECEIPT):
+        return 'already-staged', verify(job, arch)
+    require(not info['has_viam'] and not any(present(x) for x in (STATE, DROPIN, SERVICE)),
+            'Existing Viam installation or partial setup. Left untouched.')
+    check_network()
+    protected = ''
+    if adapter['state'] == 'connected':
+        current = guard.active_uuid(job['interface'])
+        require(re.fullmatch(r'[a-fA-F0-9-]{36}', current), 'Cannot identify current Wi-Fi connection')
+        protected = digest(current.encode())
+    data = binary(arch, bundle)
+    cfg = defaults(job)
+    net = cfg['network_configuration']
+    page = card.render(job['model'], job['serial'], net['hotspot_ssid'], net['hotspot_password'])
+    cache = VIAM / 'cache' / f'viam-agent-factory-{arch}'
+    link = VIAM / 'bin/viam-agent'
+    files = {
+        cache: (data, 0o755), DEFAULTS: (packed(cfg), 0o600), CARD: (page.encode(), 0o600),
+        STATE / 'guard.py': (bundle.read('guard.py'), 0o600),
+        STATE / 'viam-agent.LICENSE': (bundle.read('viam-agent.LICENSE'), 0o644),
+        STATE / 'viam-agent-source.tar.gz': (bundle.read('viam-agent-source.tar.gz'), 0o644),
+        DROPIN / '50-robostore.conf': (dropin(job['interface'], protected), 0o644),
+        SERVICE: (UNIT, 0o644),
+    }
+    receipt = dict(job=job, agent_version=VERSION, agent_sha256=SHA[arch], ssid=net['hotspot_ssid'],
+                   factory_wifi_guard=bool(protected), files={
+                       str(p): dict(sha256=digest(buf), mode=mode) for p, (buf, mode) in files.items()})
+    created = []
+    dirs = []
+    enabling = False
+    try:
+        require(not obstacles() and not present(VIAM) and not present(DEFAULTS),
+                'Viam appeared during staging')
+        for folder in (STATE, VIAM, VIAM / 'bin', VIAM / 'cache', DROPIN):
+            folder.mkdir(mode=0o700 if folder == STATE else 0o755)
+            dirs.append(folder)
+        SERVICE.parent.mkdir(exist_ok=True, parents=True)
+        for path, (buf, mode) in files.items():
+            write_new(path, buf, mode)
+            created.append(path)
+        link.symlink_to(cache)
+        created.append(link)
+        write_new(RECEIPT, packed(receipt), 0o600)
+        created.append(RECEIPT)
+        run('systemctl', 'daemon-reload')
+        require(prop('viam-agent.service', 'FragmentPath') == str(SERVICE), 'Service path not recognized')
+        enabling = True
+        run('systemctl', 'enable', 'viam-agent.service')
+        return 'staged', verify(job, arch)
+    except BaseException:
+        # Never remove a now-active unit or data if someone began provisioning concurrently.
+        if not present(CLOUD) and (not enabling or prop('viam-agent.service', 'ActiveState') == 'inactive'):
+            if enabling:
+                run('systemctl', 'disable', 'viam-agent.service')
+            for path in reversed(created):
+                path.unlink(missing_ok=True)
+            for folder in reversed(dirs):
+                with contextlib.suppress(OSError):
+                    folder.rmdir()
+            run('systemctl', 'daemon-reload')
+        raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest='command', required=True)
+    sub.add_parser('probe', help='Read hardware and Viam status only')
+    install = sub.add_parser('install', help='Stage for a future boot, never start now')
+    install.add_argument('--profile', required=True, choices=PROFILES)
+    for field in ('model', 'serial', 'interface', 'device-id'):
+        install.add_argument('--' + field, required=True)
+    install.add_argument('--export-card', action='store_true', help='Private station pipe only')
+    args = parser.parse_args()
+    os.environ.update(LC_ALL='C', PATH='/usr/sbin:/usr/bin:/sbin:/bin', SYSTEMD_PAGER='cat')
+    try:
+        if args.command == 'probe':
+            print(json.dumps(inventory()))
+            return
+        require(os.geteuid() == 0, 'Run on an approved development PC as root')
+        require(not args.export_card or not sys.stdout.isatty(), 'Do not print private cards in the terminal')
+        job = {k: getattr(args, k) for k in ('profile', 'model', 'serial', 'interface', 'device_id')}
+        with open('/run/robostore-viam.lock', 'a') as lock, zipfile.ZipFile(sys.argv[0]) as bundle:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            status, receipt = stage(job, inventory(), bundle)
+            result = dict(status=status, ssid=receipt['ssid'], factory_wifi_guard=receipt['factory_wifi_guard'],
+                          agent=VERSION, card_path=str(CARD))
+            if args.export_card:
+                result['card_html'] = CARD.read_text()
+            print(json.dumps(result))
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
+        parser.exit(1, f'Intake stopped: {exc}\n')

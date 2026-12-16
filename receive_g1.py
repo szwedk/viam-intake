@@ -1,0 +1,168 @@
+"""Local G1 EDU setup and shared hardware checks. No SSH client or cloud login."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+BUNDLE = "RoboStore-Viam-offline.pyz"
+CARD = "/var/lib/robostore-viam/customer-card.html"
+ORIN_NX = re.compile(r"\bOrin[ _-]+NX\b", re.I)
+PC2_ADDRESS = "192.168.123.164"
+
+
+def hardware_fields(ethernet, run):
+    """Read local board and wired interface evidence. Never contact a network peer."""
+    board = ""
+    for file in ("/proc/device-tree/model", "/sys/firmware/devicetree/base/model"):
+        try:
+            board = Path(file).read_bytes().rstrip(b"\0").decode("ascii").strip()
+        except (OSError, UnicodeError):
+            continue
+        break
+    if not re.fullmatch(r"[ -~]{1,200}", board):
+        board = ""
+    pc2 = False
+    if ORIN_NX.search(board):
+        for iface in ethernet:
+            try:
+                addresses = run("nmcli", "-g", "IP4.ADDRESS", "device", "show", iface)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                continue
+            if any(addr.split("/")[0] == PC2_ADDRESS for addr in addresses.splitlines()):
+                pc2 = True
+                break
+    return {"board_model": board, "pc2_ethernet": pc2}
+
+
+def eligible(info):
+    return [w for w in info.get("wifi", []) if isinstance(w, dict)
+            and w.get("ap") is True and w.get("state") in ("connected", "disconnected")
+            and isinstance(w.get("interface"), str)
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,14}", w["interface"])]
+
+
+def validate_g1(info: dict):
+    """Require the documented G1 EDU PC2 variant. Physical SKU verification is separate."""
+    host = info.get("hostname")
+    if (not isinstance(host, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,253}", host)
+            or re.search(r"pc[-_]?1|mcu|mdu|motion|controller|sport|h2", host.split(".")[0], re.I)):
+        raise ValueError("Platform, motion or unrecognized computer. Verify the G1 EDU PC2 console.")
+    board = info.get("board_model")
+    if info.get("arch") != "aarch64" or not isinstance(board, str) or not ORIN_NX.search(board):
+        raise ValueError("This G1 EDU workflow requires a verified ARM64 Jetson Orin NX board.")
+    if info.get("pc2_ethernet") is not True:
+        raise ValueError("Expected G1 PC2 wired address absent. Verify the board without changing its network.")
+    if not isinstance(info.get("wifi"), list) or not eligible(info):
+        raise ValueError("No available hotspot-capable Wi-Fi radio on this PC2.")
+    version = re.match(r"^(\d+)\.(\d+)", str(info.get("nm_version", "")))
+    if not version or tuple(map(int, version.groups())) < (1, 30):
+        raise ValueError("This setup requires NetworkManager 1.30 or newer.")
+
+
+def verified_copy(folder, work):
+    """Check the transfer and keep one private snapshot for both privileged invocations."""
+    source = folder / "dist" / BUNDLE
+    checksum = source.with_suffix(".pyz.sha256")
+    if (source.is_symlink() or checksum.is_symlink() or not source.is_file() or not checksum.is_file()
+            or source.stat().st_size > 64 * 1024**2 or checksum.stat().st_size > 1024):
+        raise ValueError("Use the complete extracted offline release, including dist and its checksum.")
+    data = source.read_bytes()
+    if checksum.read_text(encoding="ascii").split() != [hashlib.sha256(data).hexdigest(), BUNDLE]:
+        raise ValueError("Offline bundle checksum mismatch. Replace the kit from the trusted release.")
+    snapshot = work / BUNDLE
+    with snapshot.open("xb") as out:
+        out.write(data)
+    with zipfile.ZipFile(snapshot) as z:
+        names = z.namelist()
+        if "receive_g1.py" not in names or "release.py" not in names:
+            raise ValueError("Use a release with G1 EDU support.")
+        version = re.search(rb"(?m)^VERSION = ['\"]([0-9.]+)['\"]$", z.read("release.py"))
+        if not version or ("viam-agent-v" + version[1].decode() + "-aarch64") not in names:
+            raise ValueError("The embedded ARM64 agent is missing. Use the offline release.")
+    return snapshot
+
+
+def invoke(bundle, *args):
+    proc = subprocess.run([sys.executable, "-I", str(bundle), *args], stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=300)
+    if proc.returncode:
+        # Only show expected local check failures. Never dump full command output or credentials.
+        message = proc.stderr.decode("utf-8", "replace").strip()
+        if re.fullmatch(r"Intake stopped: [ -~]{1,200}", message):
+            raise ValueError(message)
+        raise ValueError("Installer check failed. Verify the release and local system requirements.")
+    try:
+        info = json.loads(proc.stdout)
+    except ValueError:
+        raise ValueError("Unexpected local installer response.") from None
+    if not isinstance(info, dict) or "card_html" in info:
+        raise ValueError("Invalid local installer report.")
+    return info
+
+
+def receive(bundle):
+    info = invoke(bundle, "probe")
+    validate_g1(info)
+    if info.get("has_viam") is not False:
+        raise ValueError("Existing Viam files detected. Check the prior receipt and preserve any customer claim.")
+    device = info.get("device_id")
+    if not isinstance(device, str) or not re.fullmatch(r"[0-9a-f]{12}", device):
+        raise ValueError("Cannot verify the computer ID.")
+    print(f"Verified Orin NX and local PC2 network checks on {info['hostname']}  ·  ID {device}")
+    radios = eligible(info)
+    if len(radios) == 1:
+        radio = radios[0]
+    else:
+        for index, radio in enumerate(radios, 1):
+            print(f"{index}. {radio['interface']} ({radio['state']})")
+        number = input("Select the approved setup adapter by number, or Return to cancel  ").strip()
+        if number not in map(str, range(1, len(radios) + 1)):
+            raise EOFError
+        radio = radios[int(number) - 1]
+    print(f"Setup Wi-Fi   {radio['interface']} ({radio['state']})")
+    if radio["state"] == "disconnected":
+        print("No active factory Wi-Fi profile. Setup can start on the next boot.")
+    print("Check the physical label and receiving record. Only G1 EDU development PC2 is eligible.")
+    serial = input("Scan or enter the chassis serial, or Return to cancel  ").strip()
+    if not serial:
+        raise EOFError
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}", serial):
+        raise ValueError("Invalid serial. Check the physical label.")
+    print(f"G1 EDU  ·  {serial}  ·  PC2  ·  {radio['interface']}")
+    if input("Type APPROVE to confirm this EDU board, radio and serial for installation  ").strip() != "APPROVE":
+        raise EOFError
+    result = invoke(bundle, "install", "--profile", "unitree-dev", "--model", "G1 EDU",
+                    "--serial", serial, "--interface", radio["interface"], "--device-id", device)
+    if result.get("status") not in ("staged", "already-staged") or result.get("card_path") != CARD:
+        raise ValueError("Check the local receipt. Staging could not be confirmed.")
+    print(f"G1 EDU {serial} staged. The installation did not start the agent or reboot the robot.")
+    print(f"Print the private card using the approved receiving process. Location: {CARD}")
+
+
+def main():
+    if sys.platform != "linux" or os.geteuid() != 0 or sys.version_info < (3, 10):
+        sys.exit("Run sudo /usr/bin/python3 -I receive_g1.py on the G1 EDU PC2 with Python 3.10+.")
+    if not sys.stdin.isatty() or not sys.flags.isolated:
+        sys.exit("Use an interactive authorized console with /usr/bin/python3 -I.")
+    os.umask(0o077)
+    os.environ.update(LC_ALL="C", PATH="/usr/sbin:/usr/bin:/sbin:/bin", SYSTEMD_PAGER="cat")
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="g1-intake-") as tmp:
+            receive(verified_copy(Path(__file__).resolve().parent, Path(tmp)))
+    except EOFError:
+        sys.exit("Cancelled before installation.")
+    except KeyboardInterrupt:
+        sys.exit("Interrupted. Check for a staging receipt before retrying.")
+    except ValueError as exc:
+        sys.exit(str(exc))
+    except (OSError, subprocess.SubprocessError, zipfile.BadZipFile):
+        sys.exit("Check the trusted kit, available storage and local setup status before retrying.")
+
+
+if __name__ == "__main__":
+    main()

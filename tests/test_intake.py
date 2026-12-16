@@ -18,6 +18,36 @@ INFO = dict(arch="x86_64", hostname="unitree-H2-pc2", cpu="Intel(R) Core(TM) i7-
 
 
 class IntakeTests(unittest.TestCase):
+    def test_probe_differentiates_cloned_jetsons_without_exporting_serial(self):
+        machine = b"0123456789abcdef0123456789abcdef\n"
+        files = {"machine-id": machine, "model": b"NVIDIA Jetson Orin NX\x00"}
+        def run(*args):
+            return {"general": "1.36.6", "status": "eth0:ethernet:connected",
+                    "eth0": "192.168.123.164/24"}[args[-1]]
+
+        with patch("intake.platform.system", return_value="Linux"), \
+                patch("intake.platform.node", return_value="ubuntu"), \
+                patch("intake.platform.machine", return_value="aarch64"), \
+                patch.object(Path, "is_dir", return_value=True), \
+                patch.object(Path, "read_text", return_value="Hardware: ARM"), \
+                patch.object(Path, "read_bytes", lambda path: files[path.name]), \
+                patch("intake.prop", side_effect=lambda _, p: "active" if p == "ActiveState" else "not-found"), \
+                patch("intake.present", return_value=False), patch("intake.obstacles", return_value=False), \
+                patch("intake.run", side_effect=run):
+            ids = set()
+            for serial in (b"1200000000001", b"1200000000002"):
+                files["serial-number"] = serial + b"\0"
+                probe = intake.inventory()
+                self.assertEqual(probe["device_id"], release.digest(serial)[:12])
+                self.assertEqual(probe["identity_source"], "jetson-serial")
+                self.assertNotIn(serial.decode(), json.dumps(probe))
+                ids.add(probe["device_id"])
+            self.assertEqual(len(ids), 2)
+            files["model"] = b"Other development board"
+            probe = intake.inventory()
+            self.assertEqual(probe["device_id"], release.digest(machine)[:12])
+            self.assertEqual(probe["identity_source"], "machine-id")
+
     def test_hardware_checks(self):
         self.assertTrue(intake.validate(JOB, INFO)["ap"])
         for info in (dict(arch="aarch64"), dict(hostname="unitree-H2-pc1"), dict(cpu="i5-1255U"),

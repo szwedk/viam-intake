@@ -6,6 +6,7 @@ import http.client
 import io
 import json
 from pathlib import Path
+import socket
 import tempfile
 import threading
 import unittest
@@ -31,6 +32,16 @@ INFO = dict(hostname="ubuntu", arch="aarch64", cpu="ARM", board_model="NVIDIA Je
                   dict(interface="wlan1", state="disconnected", ap=True),
                   dict(interface="wlan2", state="unmanaged", ap=True)],
             extra=SECRET)
+
+
+def manifest_job(number=0, **changes):
+    # Give each fixture a distinct, structurally valid public pin. No private key material.
+    wire = base64.b64decode(PIN.split()[1])[:-32] + hashlib.sha256(str(number).encode()).digest()
+    pin = "ssh-ed25519 " + base64.b64encode(wire).decode() if number else PIN
+    job = dict(profile="unitree-dev", model="G1 EDU", serial=f"DEMO-{number:03}",
+               host=f"pc2-{number}.example.invalid", user=FORM["user"], identity=FORM["key"],
+               host_key=pin, device_id=f"{number+1:012x}", interface="wlan0")
+    return {**job, **changes}
 
 
 def fixture_bundle(path, offline):
@@ -66,6 +77,13 @@ class DashboardTests(unittest.TestCase):
         self.console = app.Console(self.root)
         self.server = app.Server(("127.0.0.1", 0), app.Handler)
         self.server.console = self.console
+        lookup = socket.getaddrinfo
+
+        def loopback_only(host, port, *args, **kwargs):
+            self.assertEqual((host, port), self.server.server_address, "Unexpected network lookup")
+            return lookup(host, port, *args, **kwargs)
+
+        self.enable(patch.object(socket, "getaddrinfo", loopback_only))
         self.thread = threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True)
         self.thread.start()
         self.addCleanup(self.close_server)
@@ -104,6 +122,9 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(reply.getheader("X-Content-Type-Options"), "nosniff")
             self.assertEqual(reply.getheader("Cross-Origin-Resource-Policy"), "same-origin")
             self.assertIn("frame-ancestors 'none'", reply.getheader("Content-Security-Policy"))
+            if path.endswith(".zip") and status == 200:
+                self.assertEqual(reply.getheader("Content-Type"), "application/zip")
+                self.assertEqual(reply.getheader("Content-Disposition"), f'attachment; filename="{path[1:]}"')
             for forbidden in (self.console.token, PIN, str(self.key)):
                 self.assertFalse(forbidden.encode() in data, "Unexpected station secret in response")
             if not private_card:
@@ -153,6 +174,153 @@ class DashboardTests(unittest.TestCase):
                      "/cards/UNIT-01.html", "/dist/RoboStore-Viam.pyz", "/unlisted.unknown"):
             self.request(path, status=404)
         self.request("/api/unknown", {}, status=404)
+        self.remote.assert_not_called()
+
+    def test_cable_requires_profile_pin_and_one_fresh_hardware_identity(self):
+        path, fields = "/api/cable", {"model": "G1-D"}
+        self.request(path, fields, headers={"X-Intake-Session": None}, status=403)
+        self.request(path, fields, status=409)
+        profile = self.request("/api/me", {})["profile"]
+        self.request("/api/profile", dict(profile, key=self.key.name, user=FORM["user"]))
+        for bad in ({"model": "G1"}, {**fields, "host": "example.invalid"}):
+            self.request(path, bad, status=409)
+        with patch.object(station, "trusted_cable_key", side_effect=station.Rejected("Untrusted")):
+            self.request(path, fields, status=409)
+        self.remote.assert_not_called()
+        info = dict(INFO, wifi=INFO["wifi"][:1], identity_source="jetson-serial")
+        with patch.object(station, "trusted_cable_key", return_value=PIN):
+            for change in (dict(wifi=INFO["wifi"]), dict(has_viam=True), dict(pc2_ethernet=False),
+                           dict(identity_source="machine-id"), dict(hostname="pc1")):
+                self.remote.return_value = {**info, **change}
+                self.request(path, fields, status=409)
+            self.assertFalse(self.console.wake.is_set())
+            self.remote.return_value = info
+            unit = "ID-" + info["device_id"].upper()
+            self.assertEqual(self.request(path, fields), {"queued": [unit]})
+            record = json.loads((self.root / "inbox" / (unit + ".json")).read_bytes())
+            self.assertEqual(record, dict(host=receive_g1.PC2_ADDRESS, user=FORM["user"], host_key=PIN,
+                            identity=str(self.key), model="G1-D", profile="unitree-dev", serial=unit,
+                            interface="wlan0", device_id=info["device_id"]))
+            self.assertTrue(all(call.kwargs == {"probe": True} for call in self.remote.call_args_list))
+            self.request(path, fields, status=409)
+
+    def test_batch_failure_rolls_back_new_files_and_preserves_other_records(self):
+        original = station.publish
+        def fail_second(path, data):
+            if path.name == "DEMO-001.json":
+                raise OSError
+            original(path, data)
+        with patch.object(station, "publish", side_effect=fail_second):
+            self.request("/api/import", {"jobs": [manifest_job(), manifest_job(1)]}, status=400)
+        self.assertFalse(list((self.root / "inbox").iterdir()))
+        self.assertFalse(self.console.wake.is_set())
+        old = self.root / "held" / "renamed.json"
+        original(old, json.dumps(manifest_job()))
+        self.request("/api/import", {"jobs": [manifest_job(2, serial="demo-000")]}, status=409)
+        self.assertTrue(old.exists())
+        self.remote.assert_not_called()
+
+    def test_watching_tracks_live_worker_even_when_idle(self):
+        def watching():
+            return self.request("/api/queue", {})["watching"]
+
+        self.assertIs(watching(), False)
+        worker = self.console.worker_thread = threading.Thread(target=self.console.worker, daemon=True)
+        self.assertIs(watching(), False)
+        worker.start()
+        try:
+            self.assertIs(watching(), True)
+            self.assertFalse(self.console.active)
+        finally:
+            self.console.stopping.set()
+            self.console.wake.set()
+            worker.join(timeout=3)
+        self.assertFalse(worker.is_alive())
+        self.assertIs(watching(), False)
+        self.remote.assert_not_called()
+
+    def test_import_requires_session_origin_and_valid_batch_size(self):
+        body = {"jobs": [manifest_job()]}
+        self.request("/api/import", status=404)
+        for headers in ({"Origin": None}, {"Origin": "https://example.invalid"},
+                        {"X-Intake-Session": None}, {"X-Intake-Session": self.console.token}):
+            self.request("/api/import", body, headers=headers, status=403)
+        limit = 512 * 1024
+        self.request("/api/import", body, headers={"Content-Length": str(limit + 1)}, status=413)
+        jobs = [manifest_job(i) for i in range(101)]
+        for invalid in ({"jobs": []}, {"jobs": jobs}, {"jobs": "invalid"}, {**body, "extra": SECRET}):
+            self.request("/api/import", invalid, status=409)
+        self.assertFalse(self.console.wake.is_set())
+        self.assertEqual(self.request("/api/queue", {})["jobs"], [])
+        valid = json.dumps({"jobs": jobs[:100]}).encode().ljust(limit)
+        self.assertEqual(self.request("/api/import", valid), {"queued": [j["serial"] for j in jobs[:100]]})
+        self.assertEqual(len(self.request("/api/queue", {})["jobs"]), 100)
+        self.assertTrue(self.console.wake.is_set())
+        self.remote.assert_not_called()
+
+    def test_import_normalizes_identity_and_uses_profile_defaults_without_probing(self):
+        profile = self.request("/api/me", {})["profile"]
+        default = self.key.with_name("default_key")
+        station.publish(default, SECRET)
+        self.request("/api/profile", dict(profile, key=default.name, user="operator"))
+        inherited = manifest_job(3)
+        del inherited["identity"], inherited["user"]
+        jobs = [manifest_job(), manifest_job(1, identity="~/.ssh/" + self.key.name),
+                manifest_job(2, identity=str(self.key), profile="h2-plus-pc2", model="H2 Plus"), inherited]
+        self.assertEqual(self.request("/api/import", {"jobs": jobs}),
+                         {"queued": [j["serial"] for j in jobs]})
+        for job in jobs:
+            path = self.root / "inbox" / (job["serial"] + ".json")
+            station.private(path)
+            saved = json.loads(path.read_bytes())
+            expected = dict(job, identity=str(default if job is inherited else self.key),
+                            user=job.get("user", "operator"))
+            self.assertEqual(saved, expected)
+            self.assertEqual(station.validate(saved), expected)
+        self.assertTrue(self.console.wake.is_set())
+        self.assertFalse(self.console.pending)
+        self.remote.assert_not_called()
+
+    def test_import_rejects_unsafe_identity_profile_or_duplicate_before_publishing_any_job(self):
+        outside = self.home / "outside"
+        station.publish(outside, SECRET)
+        (self.key.parent / "alias").symlink_to(outside)
+        nested = self.key.parent / "sub" / "key"
+        nested.parent.mkdir()
+        station.publish(nested, SECRET)
+        first = manifest_job()
+        invalid = [dict(identity=value) for value in (
+            "alias", "../outside", "~/.ssh/../outside", str(outside), str(nested), "sub/key",
+            str(self.key.parent / "../outside"), "~/.ssh/sub/key")]
+        invalid += [dict(model="G1"), dict(model="AgiBot X2", profile="agibot-dev"),
+                    dict(model="A3", profile="agibot-dev"), dict(model="H2 Plus"),
+                    dict(profile="h2-plus-pc2"), dict(extra=SECRET), dict(host_key="unverified"),
+                    dict(interface="bad radio"), dict(serial=first["serial"]),
+                    dict(device_id=first["device_id"]), dict(host_key=PIN + " another-comment")]
+        with patch.object(station, "publish", wraps=station.publish) as publish:
+            for change in invalid:
+                with self.subTest(change=change):
+                    self.request("/api/import", {"jobs": [first, manifest_job(1, **change)]}, status=409)
+            publish.assert_not_called()
+        self.assertFalse(self.console.wake.is_set())
+        self.assertEqual(self.request("/api/queue", {})["jobs"], [])
+        self.remote.assert_not_called()
+
+    def test_import_protects_existing_jobs_and_private_cards(self):
+        record = manifest_job(identity=str(self.key))
+        for folder in ("inbox", "done", "held", "cards"):
+            card_only = folder == "cards"
+            path = self.root / folder / (record["serial"] + (".html" if card_only else ".json"))
+            original = SECRET if card_only else json.dumps(record)
+            station.publish(path, original)
+            for name in (("serial",) if card_only else ("serial", "device_id", "host_key")):
+                with self.subTest(folder=folder, conflict=name):
+                    duplicate = manifest_job(1, **{name: record[name]})
+                    self.request("/api/import", {"jobs": [manifest_job(2), duplicate]}, status=409)
+                    self.assertEqual(path.read_text(), original)
+                    self.assertFalse(self.console.wake.is_set())
+            path.unlink()
+            self.assertFalse(list((self.root / "inbox").iterdir()))
         self.remote.assert_not_called()
 
     def test_invalid_operator_inputs_stop_before_ssh(self):
@@ -240,6 +408,34 @@ class DashboardTests(unittest.TestCase):
         saved.unlink()
         saved.symlink_to(self.key)
         self.request("/api/card", fields, status=409)
+
+    def test_robot_archive_contains_only_offline_launch_files_and_guide(self):
+        station.publish(self.root / "cards/UNIT-01.html", SECRET)
+        station.publish(self.root / "inbox/UNIT-01.json", json.dumps(manifest_job()))
+        self.request("/Robot-Setup.zip", headers={"Host": "example.invalid"}, status=403)
+        data = self.request("/Robot-Setup.zip")
+        prefix = "Robot-Setup/"
+        sources = ("receive_g1.py", "receive_auto.py", "Receive.sh")
+        bundle = "dist/" + receive_g1.BUNDLE
+        with zipfile.ZipFile(io.BytesIO(data)) as kit:
+            self.assertIsNone(kit.testzip())
+            self.assertCountEqual(kit.namelist(), [prefix + name for name in
+                                                   (*sources, "START-HERE.txt", bundle, bundle + ".sha256")])
+            for name in sources:
+                self.assertEqual(kit.read(prefix + name), (app.BASE / name).read_bytes())
+            guide = kit.read(prefix + "START-HERE.txt")
+            for label in (b"Receive.sh", b"H2 Plus", b"G1 EDU", b"PC2"):
+                self.assertIn(label, guide)
+            for name in kit.namelist():
+                contents = kit.read(name)
+                for private in (SECRET, PIN, self.session, self.console.token, str(self.key), "tech@example.invalid"):
+                    self.assertNotIn(private.encode(), contents)
+            kit.extractall(self.home)
+        work = self.home / "snapshot"
+        work.mkdir()
+        self.assertEqual(receive_g1.verified_copy(self.home / "Robot-Setup", work).read_bytes(),
+                         self.console.offline)
+        self.remote.assert_not_called()
 
     def test_usb_archive_contains_only_verified_installer_and_guide(self):
         station.publish(self.root / "cards/UNIT-01.html", SECRET)

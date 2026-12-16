@@ -12,12 +12,14 @@ from station import PROFILES, SERIAL
 MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 META = "io.modelcontextprotocol/"
-INFO = {"name": "robostore-intake", "version": "1.0.1"}
+INFO = {"name": "robostore-intake", "version": "1.1.0"}
 CAPABILITIES = {"tools": {"listChanged": False}}
 LIMIT = 65536
 FOLDERS = {"inbox": ".json", "held": ".json", "done": ".json", "cards": ".html"}
 
 G1 = {
+    "G1-D": "Park and verify the G1-D development PC2 with an Orin NX, Jetson serial and wired PC2 address. "
+            "Use Receive by cable with trusted SSH or run bash Receive.sh --g1-d in Robot-Setup on PC2.",
     "G1 EDU": "Verify the authorized ARM64 Jetson Orin NX PC2, its local wired address and a dedicated AP-capable Wi-Fi "
               "adapter. Use profile unitree-dev and model G1 EDU. From the verified unzipped "
               "release on that Linux computer, an operator can run sudo /usr/bin/python3 -I receive_g1.py.",
@@ -117,6 +119,8 @@ def lookup(root, serial):
 def profile_issue(args):
     model = re.sub("[^a-z0-9+]", "", args["model"].lower())
     profile = args["profile"]
+    if model in ("g1d", "unitreeg1d") and profile != "unitree-dev":
+        return "Use the verified G1-D development PC2 and unitree-dev."
     if profile == "h2-plus-pc2" and model not in ("h2plus", "h2+"):
         return "The PC2 profile requires model H2 Plus."
     if profile.endswith("-dev"):
@@ -125,9 +129,9 @@ def profile_issue(args):
         if "x2" in model or "a3" in model:
             return "Use an approved companion for this restricted model."
     if model.startswith(("g1", "unitreeg1")):
-        if profile == "unitree-companion" or (model in ("g1edu", "unitreeg1edu") and profile == "unitree-dev"):
+        if profile == "unitree-companion" or (model in ("g1edu", "unitreeg1edu", "g1d", "unitreeg1d") and profile == "unitree-dev"):
             return None
-        return "Use unitree-companion for base G1. Only verified G1 EDU development computers use unitree-dev."
+        return "Use unitree-companion for base G1. Only verified G1 EDU or G1-D PC2s use unitree-dev."
     return None
 
 

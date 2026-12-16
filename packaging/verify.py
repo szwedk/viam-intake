@@ -1,6 +1,7 @@
 """Verify the macOS app in place without accessing the operator's queue or browser."""
 import hashlib
 import http.client
+import io
 import json
 from pathlib import Path
 import os
@@ -14,6 +15,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ARCHIVES = ('RoboStore-Viam.pyz', 'RoboStore-Viam-offline.pyz')
+RECEIVERS = ('receive_g1.py', 'receive_auto.py', 'Receive.sh')
 APP = 'RoboStore Intake'
 
 
@@ -24,7 +26,7 @@ def check(ok, reason):
 
 def inputs():
     for name in ('app.py', 'web/index.html', 'web/style.css', 'web/app.js', 'web/OFL.txt',
-                 'receive_g1.py', 'intake_mcp.py', 'station.py', 'accounts.py'):
+                 *RECEIVERS, 'intake_mcp.py', 'station.py', 'accounts.py'):
         path = ROOT / name
         check(path.is_file() and not path.is_symlink() and path.read_bytes(), f'Missing source file {name}')
     for archive in ARCHIVES:
@@ -71,6 +73,12 @@ def verify_server(binary, directory, env):
             finally:
                 client.close()
         check(request('GET', '/') == (ROOT / 'web/index.html').read_bytes(), 'Unexpected dashboard')
+        for folder, scripts in (('G1-Setup', ('receive_g1.py',)), ('Robot-Setup', RECEIVERS)):
+            with zipfile.ZipFile(io.BytesIO(request('GET', f'/{folder}.zip'))) as kit:
+                for item in (*scripts, 'dist/' + ARCHIVES[1], 'dist/' + ARCHIVES[1] + '.sha256'):
+                    check(kit.read(f'{folder}/{item}') == (ROOT / item).read_bytes(),
+                          f'Incorrect {folder} download resource {item}')
+                check(kit.read(f'{folder}/START-HERE.txt').strip(), f'Missing {folder} instructions')
         registration = {'name': 'Build Test', 'station': 'Build bench', 'email': 'test@example.invalid',
                         'password': secrets.token_urlsafe(24)}
         token = json.loads(request('POST', '/api/register', registration))['token']
@@ -105,7 +113,7 @@ def verify(app):
     web_files = [p.relative_to(ROOT) for p in (ROOT / 'web').rglob('*')
                  if p.is_file() and not any(s.startswith('.') for s in p.relative_to(ROOT).parts)]
     archives = ['dist/' + a + suffix for a in ARCHIVES for suffix in ('', '.sha256')]
-    for name in ('receive_g1.py', *web_files, *archives):
+    for name in (*RECEIVERS, *web_files, *archives):
         original = (ROOT / name).read_bytes()
         check((resources / name).read_bytes() == original, f'Incorrect app asset {name}')
         check((contents / 'Frameworks' / name).read_bytes() == original, f'Unreachable app asset {name}')

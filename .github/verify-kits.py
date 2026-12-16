@@ -9,6 +9,7 @@ import zipfile
 DIST = Path(__file__).resolve().parents[1] / "dist"
 ONLINE = "RoboStore-Viam.pyz"
 OFFLINE = "RoboStore-Viam-offline.pyz"
+RECEIVERS = ("receive_g1.py", "receive_auto.py", "Receive.sh")
 
 
 def checked(name):
@@ -19,11 +20,15 @@ def checked(name):
     return path
 
 
-def extract(name, dest, entry):
+def extract(name, dest, entry, scripts=()):
     with zipfile.ZipFile(checked(name)) as archive:
         names = archive.namelist()
         if archive.testzip() or len(names) != len(set(names)):
             raise SystemExit(f"Corrupt or duplicate entries in {name}")
+        if scripts:
+            files = (*scripts, "START-HERE.txt", "dist/" + OFFLINE, "dist/" + OFFLINE + ".sha256")
+            if set(names) != {f"{Path(name).stem}/{item}" for item in files}:
+                raise SystemExit(f"Unexpected USB kit layout in {name}")
         for item in names:
             path = PurePosixPath(item)
             if path.is_absolute() or ".." in path.parts or "\\" in item:
@@ -35,14 +40,15 @@ def extract(name, dest, entry):
     return candidates[0].parent
 
 
-def compare(folder, names):
+def compare(folder, names, scripts):
     for name in names:
         for suffix in ("", ".sha256"):
             filename = name + suffix
             if (folder / "dist" / filename).read_bytes() != (DIST / filename).read_bytes():
                 raise SystemExit(f"Mismatch in embedded {filename}")
-    if (folder / "receive_g1.py").read_bytes() != (DIST.parent / "receive_g1.py").read_bytes():
-        raise SystemExit("Stale G1 setup helper")
+    for script in scripts:
+        if (folder / script).read_bytes() != (DIST.parent / script).read_bytes():
+            raise SystemExit(f"Stale setup helper {script}")
 
 
 def main():
@@ -51,19 +57,24 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
         kit = extract("RoboStore-Viam-Kit.zip", work / "portable", "app.py")
-        usb = extract("G1-Setup.zip", work / "usb", "receive_g1.py")
-        compare(kit, (ONLINE, OFFLINE))
-        compare(usb, (OFFLINE,))
+        compare(kit, (ONLINE, OFFLINE), RECEIVERS)
+        for folder, scripts in (("G1-Setup", ("receive_g1.py",)), ("Robot-Setup", RECEIVERS)):
+            usb = extract(folder + ".zip", work / folder, "receive_g1.py", scripts)
+            compare(usb, (OFFLINE,), scripts)
+            if not (usb / "START-HERE.txt").read_bytes().strip():
+                raise SystemExit(f"Missing {folder} operator instructions")
+            if "Receive.sh" in scripts:
+                subprocess.run(["sh", "-n", usb / "Receive.sh"], check=True)
+                subprocess.run([sys.executable, "-I", "-S", "-B", usb / "receive_auto.py", "--help"],
+                               stdout=subprocess.DEVNULL, cwd=work, check=True, timeout=15)
         for path in ("app.py", "accounts.py", "intake_mcp.py", "station.py",
                      "web/index.html", "web/style.css", "web/app.js"):
             if (kit / path).read_bytes() != (DIST.parent / path).read_bytes():
                 raise SystemExit(f"Stale portable app resource: {path}")
-        if not (usb / "START-HERE.txt").read_bytes():
-            raise SystemExit("Missing G1 operator instructions")
         # Ignore Python environment variables and installed pip packages. Use the kit alone.
         subprocess.run([sys.executable, "-E", "-S", "-B", kit / "app.py", "--self-test"],
                        cwd=work, check=True, timeout=60)
-    print("Both payloads, checksums, extracted portable app and G1 USB files verified.")
+    print("Both payloads, checksums, portable app, G1 setup and universal robot setup verified.")
 
 
 if __name__ == "__main__":

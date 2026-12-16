@@ -1,40 +1,61 @@
-# RoboStore Intake
+# RoboStore Intake hub · 1.1.0
 
-Stage Viam Agent and a password-protected setup hotspot on an authorized Unitree or AgiBot development computer or a separate Linux companion. Each unit gets a private QR card. The buyer creates their own Viam account and machine. The kit includes no cloud account, remote support agent, robot driver or motion commands.
+[Download for Apple silicon](https://github.com/szwedk/viam-intake/releases/latest/download/RoboStore-Intake-macOS-arm64.dmg) · [Intel Mac](https://github.com/szwedk/viam-intake/releases/latest/download/RoboStore-Intake-macOS-x86_64.dmg) · [Open the running hub](http://127.0.0.1:8731/)
 
-[Operator handoff](HANDOFF.md) · [New G1 EDU](G1.md) · [Batch receiving](STATION.md) · [MCP](MCP.md) · [Pilot results](VALIDATION.md)
+Sign in locally. **Connected robots** shows paired computers once, even when Ethernet and Wi-Fi both work. Select **Run intake check**, **Install Viam + hotspot** on eligible units or a tool from your station’s [private catalog](CATALOG.md). The hub verifies the computer again before each action.
 
-## Download
+For a new unit, open **More options**. Choose **Receive by cable** for an approved G1 PC2, **Check a computer → Pair only** to remember a verified computer without installing, or **Import approved robots** for automatic arrivals. Nearby devices without a trusted login are never targeted.
 
-| What you need | Latest release |
+Stage Viam Agent and a protected setup hotspot on an authorized development computer or Linux companion. The customer gets **one private setup card** and uses their own Viam account. The kit contains no cloud account, remote support agent, robot driver or motion commands.
+
+## Receive one robot
+
+**G1-D pilot on hold.** The [inspected G1-D](VALIDATION.md#physical-g1-d-pilot) has NetworkManager 1.22.10 and Python 3.8.10. Unitree Upgrade already uses TCP 80. Keep its vendor network intact. See [customer setup without a hotspot](G1.md#customer-setup-without-a-hotspot).
+
+1. Park the robot and confirm you have administrator access to the **development PC2**. Verify the board and one eligible hotspot adapter. Use an Intel i7 for H2 Plus or a [Jetson Orin NX for G1 EDU and G1-D](G1.md). Never use PC1 or a motion controller. A standard G1 needs a separate approved companion for this workflow.
+2. Download [Robot-Setup.zip](https://github.com/szwedk/viam-intake/releases/latest/download/Robot-Setup.zip) and [its SHA-256 file](https://github.com/szwedk/viam-intake/releases/latest/download/Robot-Setup.zip.sha256). [Verify the ZIP](HANDOFF.md#receive-one-robot), then copy the complete extracted `Robot-Setup` folder to PC2.
+3. In that folder **on PC2**, run the command for the physical model and approve the administrator prompt. The installer works offline without an Intake, GitHub or Viam login.
+   - **G1-D** on a [qualified Orin NX PC2](G1.md#pc2-requirements) only — `bash Receive.sh --g1-d`
+   - **G1 EDU or H2 Plus** — `bash Receive.sh`
+
+4. Wait for **staged** or **already-staged**. Record the displayed unit ID against the chassis serial. Print the matching card from `~/RoboStore-Cards/` on PC2, then follow the [shipment checklist](HANDOFF.md#before-any-shipment). The original stays at `/var/lib/robostore-viam/customer-card.html` with root-only access.
+
+Staging leaves the current Wi-Fi connected and enables the agent for a later boot. It does not start the agent, reboot the unit or add a job to a station. If a check fails, [hold the unit](HANDOFF.md#held-or-interrupted). See [compatibility](#compatibility-and-ownership) for AgiBot and companion computers.
+
+The dashboard opens on **Connected robots**. For a fresh G1-D or G1 EDU with trusted SSH access, [Receive by cable](G1.md#receive-by-cable) uses a direct Ethernet connection and your saved SSH defaults. Selecting the model authorizes installation.
+
+## Automatic arrivals
+
+Connecting a new robot to Wi-Fi alone cannot install software. Choose one preparation method for repeat deliveries.
+
+- **Approved SSH access** — [set up a local station](HANDOFF.md#set-up-a-station-once), sign in and choose **Import approved robots**. [Import the receiving list](STATION.md#import-pre-approved-inventory) before delivery. Leave the station awake and running. It checks approved computers every 30 seconds and stages each when reachable. It never scans the network or guesses passwords.
+- **Supplier image** — have the supplier [prepare an approved image](#supplier-image) to stage on the first receiving boot. Match and print each card before shipment.
+
+GitHub hosts releases and builds. Each colleague can run an independent station. Keep profiles, keys, queues, robot records and cards off GitHub and shared storage.
+
+## Optional downloads
+
+| Task | Latest release |
 |---|---|
-| Mac with Apple silicon | [Download the arm64 DMG](https://github.com/szwedk/viam-intake/releases/latest/download/RoboStore-Intake-macOS-arm64.dmg) |
-| Intel Mac | [Download the x86_64 DMG](https://github.com/szwedk/viam-intake/releases/latest/download/RoboStore-Intake-macOS-x86_64.dmg) |
-| macOS or Linux with Python 3.10+ | [Portable dashboard, station and offline kit](https://github.com/szwedk/viam-intake/releases/latest/download/RoboStore-Viam-Kit.zip) |
-| Verified Unitree G1 EDU with Orin NX PC2 | [Offline USB setup ZIP](https://github.com/szwedk/viam-intake/releases/latest/download/G1-Setup.zip) |
+| Run a station on Apple silicon | [Mac arm64 DMG](https://github.com/szwedk/viam-intake/releases/latest/download/RoboStore-Intake-macOS-arm64.dmg) |
+| Run a station on an Intel Mac | [Mac x86_64 DMG](https://github.com/szwedk/viam-intake/releases/latest/download/RoboStore-Intake-macOS-x86_64.dmg) |
+| Run locally on macOS or Linux with Python 3.10+ | [Portable dashboard, station and offline kit](https://github.com/szwedk/viam-intake/releases/latest/download/RoboStore-Viam-Kit.zip) |
+| Enter a G1 EDU chassis serial or select an adapter manually | [G1-Setup.zip](https://github.com/szwedk/viam-intake/releases/latest/download/G1-Setup.zip) · [Instructions](G1.md) |
 
-Check the matching [SHA-256 file](https://github.com/szwedk/viam-intake/releases/latest) before opening a download. The DMGs are ad hoc signed pilot builds without Apple notarization. If your Mac blocks them, use your organization's software review process or the portable kit. GitHub’s automatic source archives require a build.
+Verify each download against its [release checksum](https://github.com/szwedk/viam-intake/releases/latest). The DMGs are ad hoc signed pilot builds without Apple notarization. Use your organization's software review process or the portable kit if macOS blocks them. GitHub’s source archives require a build.
 
-**First launch** — open the Mac app or run `python3 app.py` inside the extracted portable kit. Use the private page the app opens to create your local operator profile. Enter your name, email, station and a unique local password. Optional SSH defaults fill the username and key filename on subsequent checks. Return at [localhost](http://127.0.0.1:8731/) while the app is running. The app never needs a GitHub, Viam or DWService password.
-
-GitHub hosts the source, build workflow and versioned downloads. Each receiving computer runs its own local dashboard and queue. No personal computer has to be online for a colleague to work. Keep station files, SSH credentials, unit records, Wi-Fi details and customer cards off GitHub.
-
-## A G1 arrives tomorrow
-
-**First check the edition.** [Unitree lists secondary development on G1 EDU](https://www.unitree.com/g1/). This onboard path supports an authorized EDU Orin NX PC2 with an appropriate Wi-Fi adapter. A standard G1 needs a separate qualified Linux companion for this workflow. Never use a motion controller.
-
-1. Park the robot. Match the label and PC2 to the receiving record. Wi-Fi alone does not grant permission to install software.
-2. For a new EDU without prepared SSH access, select **Open G1 setup**. Extract the ZIP, copy the whole folder to PC2 and open a terminal there. Run `sudo /usr/bin/python3 -I receive_g1.py`, scan the chassis serial, check the adapter and type `APPROVE`. See [G1 instructions](G1.md).
-3. For an already authorized computer choose **Check a computer**. Provide the address and independently verified public host key. Review the returned identity, radio and serial before approval. The local worker processes approved jobs while running. It never searches a subnet or guesses passwords.
-4. Wait for **staged**. Print the private setup card from PC2 or the SSH queue, match it to the unit and pack it inside the box. Follow the [shipment and support checklist](HANDOFF.md#before-any-shipment).
-
-**Automatic arrivals** require preparation. A supplier can [seed an approved image](#supplier-image) to stage on the first receiving boot without any station. With existing key-based admin access, [pre-approve inventory](STATION.md#import-pre-approved-inventory) on a receiving station. Each approved job runs once its pinned computer becomes reachable. An unprepared robot needs the initial authorization step.
+Open the Mac app or run `python3 app.py` inside the portable kit. Create a local operator profile on the private page that opens. Return at [localhost](http://127.0.0.1:8731/) while running. See [operator handoff](HANDOFF.md), [station guide](STATION.md) and [read-only MCP](MCP.md).
 
 ## Customer setup
 
-While online, create a machine at [app.viam.com](https://app.viam.com/) and copy **Machine cloud credentials** from the part status menu. Power on away from the factory network, wait for the matching hotspot and scan the card to join it. Open [viam.setup](http://viam.setup/) or [10.42.0.1](http://10.42.0.1/), choose the customer's Wi-Fi, paste the machine credentials into **Device Config** and save. Return to the usual network and check **Live**. Keep the card and machine credentials private.
+Use these steps only with a verified hotspot and matching private card.
 
-The QR joins the setup network. The buyer controls the [Viam provisioning flow](https://docs.viam.com/fleet/end-user-setup/). The [agent](https://docs.viam.com/reference/viam-agent/) downloads viam-server after configuration and internet access. A staged unit is enabled for a later boot. Receiving does not start the agent or reboot the robot. Qualify cold boot, phone association, registration and vendor networking on a dedicated pilot before shipping any new hardware configuration.
+1. While online, sign in or create an account at [app.viam.com](https://app.viam.com/). Create a machine. Copy **Machine cloud credentials** from its part status menu on the device you will use for setup.
+2. Power on away from the receiving network. Allow about two minutes, then scan the card to join the matching hotspot. Stay connected if the phone says “No internet.”
+3. Open [viam.setup](http://viam.setup/) or [10.42.0.1](http://10.42.0.1/). Enter home Wi-Fi details if prompted. Paste the machine credentials into **Device Config** when shown and choose **Save**. Never enter your Viam account password on this page.
+4. Reconnect to your usual Wi-Fi and allow a few minutes. Check [Machines](https://app.viam.com/fleet/machines) for **Live**. If the hotspot returns, rejoin and check the Wi-Fi password. Keep the card and credentials private.
+
+The QR joins Wi-Fi. The [agent](https://docs.viam.com/reference/viam-agent/) downloads viam-server after [customer setup](https://docs.viam.com/fleet/end-user-setup/) and internet access. Validate cold boot, phone connection, registration and vendor networking on a designated pilot before shipping a new hardware configuration. See [validation and open tests](VALIDATION.md).
 
 ## Optional station tools
 
@@ -50,15 +71,9 @@ python3 mac_station.py stop
 
 The Mac copies the verified station runtime into `~/.robostore-viam/app`. It runs the offline kit at login, at inbox changes and at 30-second intervals. The station remains paused when logged out or asleep. Keep the inbox private. Use the logs in that directory's parent and check **held** if a card does not appear. A suspended or locked SSH identity may need to be unlocked in the operator's SSH agent.
 
-### Console or DWService
+### Other approved Linux computers
 
-Copy **Receive on PC2.sh** and the files inside **dist** into the same private directory on the approved H2 Plus i7 PC2. Check the transfer digest against your trusted original. From that directory run the following command.
-
-```sh
-sudo bash 'Receive on PC2.sh'
-```
-
-For another supported board, use the explicit commands below with values from the local probe and the physical label. The offline archive needs no pip packages or internet for staging. The smaller `RoboStore-Viam.pyz` downloads the pinned official binary from Viam over HTTPS.
+For a qualified companion or development board, open an authorized local console or supervised admin session. From the portable kit’s `dist` directory, use the profile and values verified for this unit. The example is for a separate AgiBot companion. The offline bundle needs no pip packages or internet access for staging. The smaller `RoboStore-Viam.pyz` downloads the pinned official binary from Viam over HTTPS.
 
 ```sh
 sha256sum --check RoboStore-Viam-offline.pyz.sha256
@@ -80,12 +95,13 @@ sudo python3 -I first_boot.py seed /mnt/approved-rootfs --profile h2-plus-pc2 --
 sudo python3 -I first_boot.py seed /mnt/companion-rootfs --profile agibot-companion --model G2
 ```
 
-Supported pilot image profiles are **unitree-dev** (G1 EDU only), **h2-plus-pc2**, **unitree-companion**, and **agibot-companion**. Auto-selection requires exactly one usable AP-capable adapter. If needed, specify `--interface wlan0` with the approved interface name. Use a prepared image only on its intended hardware. Each device gets a unique password and randomized SSID on its first receiving boot. Its printed unit ID comes from the machine ID hash. Record the link to the chassis serial at packing.
+Supported pilot image profiles are **unitree-dev** (G1 EDU only), **h2-plus-pc2**, **unitree-companion**, and **agibot-companion**. Auto-selection requires exactly one usable AP-capable adapter. If needed, specify `--interface wlan0` with the approved interface name. Use a prepared image only on its intended hardware. Each device gets a unique password and randomized SSID on its first receiving boot. The unit ID uses a Jetson hardware serial hash on Orin NX PC2 and a machine ID hash elsewhere. Record the link to the chassis serial at packing.
 
 On that first boot, check `systemctl status robostore-receive` and the root-only receipt, completion marker and card in `/var/lib/robostore-viam/`. A failed or incomplete boot requires inspection. A later boot away from the factory network starts customer setup. Do not ship the master image directly to a customer without the receiving boot and matching card. Image assembly was tested on a temporary mounted directory. The supplier boot path still needs a physical pilot.
 
 ## Compatibility and ownership
 
+- On Orin NX PC2, verify the [Jetson serial hash](G1.md#pc2-requirements) against inventory. Hold older machine-ID receipts for review. Preserve the existing install and claim.
 - Use 64-bit x86 or ARM Linux, Python 3.10+, systemd, NetworkManager 1.30+, nmcli, iproute2, dnsmasq, and a managed Wi-Fi adapter supporting AP mode. Viam uses 10.42.0.0/24, DNS/DHCP, TCP 80 and TCP 4772. The installer checks for conflicts and stops without replacing network management or installing OS packages.
 - [Unitree H2 Plus](https://www.unitree.com/H2plus/) identifies the Intel i7 PC2 for user development. The specific profile checks the observed hostname, architecture and CPU. The i5 PC1 is reserved for platform functions. The generic development profiles require a verified, vendor-permitted host and radio. Board roles cannot be safely inferred for every model.
 - On [AgiBot X2](https://x2-aimdk.agibot.com/en/latest/quick_start/prerequisites.html) and [A3](https://open.agibot.com/docs/en/aimdk/a3/v3_3/dev_guide/04-second_develop_constraints_overview), use an approved separate Linux companion. X2 EDU lacks development compute and newer X2 Ultra systems require containerized development. The companion hosts Viam, with robot integration a separate project. No physical AgiBot was qualified here.
@@ -107,7 +123,7 @@ python3 -m venv /tmp/receiving-env
 /tmp/receiving-env/bin/python -I .github/verify-kits.py
 ```
 
-See the [validation notes](VALIDATION.md) for the H2 pilot, software checks and remaining release tests.
+See the [validation notes](VALIDATION.md) for the H2 Plus and G1-D pilots, software checks and remaining release tests.
 
 ### Release from GitHub
 

@@ -30,6 +30,8 @@ viam-defaults.json
 done/
 held/
 validation/
+paired/
+catalog/
 hotspot-check.sh
 examples/
 build/

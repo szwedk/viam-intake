@@ -7,7 +7,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = re.compile(
-    r"(?:^|/)(?:private|\.ssh|\.robostore-viam|inbox|cards|done|held|validation|dist)(?:/|$)"
+    r"(?:^|/)(?:private|\.ssh|\.robostore-viam|inbox|cards|done|held|paired|catalog|validation|dist)(?:/|$)"
     r"|(?:^|/)(?:\.env(?:\..*)?|known_hosts|id_(?:rsa|ed25519)|(?:operator|dashboard|receipt|"
     r"viam|viam-defaults)\.json|setup\.html|customer-card\.html|[^/]*-private-setup\.html)$"
     r"|\.(?:pem|key|p12|pfx|log|pyz|dmg|zip)$", re.I)

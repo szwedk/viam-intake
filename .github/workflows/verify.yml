@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Optional new release on main, e.g. v1.0.1. Leave blank to build and test only.'
+        description: 'Optional new release on main, e.g. v1.1.0. Leave blank to build and test only.'
         required: false
         type: string
         default: ''
@@ -57,7 +57,7 @@ jobs:
           node --check web/app.js
           python -m unittest discover -s tests -v
           python app.py --self-test
-      - name: Verify the portable dashboard and offline G1 USB kit
+      - name: Verify the portable dashboard and both offline USB kits
         run: |
           python package.py
           python -I .github/verify-kits.py
@@ -75,6 +75,8 @@ jobs:
             dist/RoboStore-Viam-Kit.zip.sha256
             dist/G1-Setup.zip
             dist/G1-Setup.zip.sha256
+            dist/Robot-Setup.zip
+            dist/Robot-Setup.zip.sha256
 
   macos:
     name: macOS ${{ matrix.cpu }} disk image
@@ -140,7 +142,7 @@ jobs:
           pattern: intake-*
           merge-multiple: true
           path: release
-      - name: Verify all six files and attach their checksums to a new release
+      - name: Verify all seven files and attach their checksums to a new release
         working-directory: release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -148,7 +150,7 @@ jobs:
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           assets=()
-          for file in RoboStore-Viam{,-offline}.pyz RoboStore-Viam-Kit.zip G1-Setup.zip \
+          for file in RoboStore-Viam{,-offline}.pyz RoboStore-Viam-Kit.zip G1-Setup.zip Robot-Setup.zip \
                       RoboStore-Intake-macOS-{arm64,x86_64}.dmg; do
             [[ -s "$file" && -s "$file.sha256" && ! -L "$file" && ! -L "$file.sha256" ]]
             [[ "$(sha256sum "$file")" == "$(cat "$file.sha256")" ]] ||
@@ -163,4 +165,4 @@ jobs:
           fi
           gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "RoboStore Intake $tag" \
-            --notes "Choose arm64 for Apple silicon or x86_64 for Intel. Mac builds are ad hoc signed and have no Apple notarization. The portable kit includes the dashboard. G1-Setup.zip is for an authorized G1 EDU development computer. Verify the matching SHA-256 file before use."
+            --notes "Robot-Setup.zip runs on an authorized H2 Plus or G1 EDU development PC2. G1-Setup.zip keeps the guided G1 EDU setup. The portable kit includes the dashboard. Choose arm64 for Apple silicon or x86_64 for Intel. Mac builds are ad hoc signed and have no Apple notarization. Verify the matching SHA-256 file before use."

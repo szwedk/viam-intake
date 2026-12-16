@@ -11,7 +11,9 @@ DIST = ROOT / 'dist'
 FILES = (
     'README.md', 'STATION.md', 'VALIDATION.md', 'G1.md', 'MCP.md', 'HANDOFF.md',
     'station.py', 'mac_station.py', 'app.py', 'accounts.py', 'intake_mcp.py',
-    'Receive Robot.command', 'Receive on PC2.sh', 'first_boot.py', 'receive_g1.py',
+    'devices.py', 'catalog.py', 'CATALOG.md', 'legacy_pc2.py',
+    'Receive Robot.command', 'Receive on PC2.sh', 'first_boot.py',
+    'Receive.sh', 'receive_auto.py', 'receive_g1.py',
     'web/index.html', 'web/app.js', 'web/style.css', 'web/favicon.svg',
     'web/g1.jpg', 'web/robostore-logo-black.png', 'web/OFL.txt',
     'web/poppins-bold.woff2', 'web/poppins-regular.woff2',
@@ -37,7 +39,9 @@ def package():
     with tempfile.TemporaryDirectory(dir=DIST) as temp:
         portable = Path(temp) / 'RoboStore-Viam-Kit.zip'
         usb = Path(temp) / 'G1-Setup.zip'
+        robot = Path(temp) / 'Robot-Setup.zip'
         usb.write_bytes(app.usb_kit(offline))
+        robot.write_bytes(app.auto_kit(offline))
         with ZipFile(portable, 'x', compression=ZIP_DEFLATED, compresslevel=5) as kit:
             for name in FILES:
                 p = ROOT / name
@@ -46,6 +50,7 @@ def package():
                 kit.write(p, 'RoboStore Viam Intake/' + name)
         publish(portable)
         publish(usb)
+        publish(robot)
 
 
 if __name__ == '__main__':

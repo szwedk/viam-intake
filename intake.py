@@ -17,7 +17,7 @@ import zipfile
 
 import card
 import guard
-from receive_g1 import hardware_fields, validate_g1
+from receive_g1 import device_identity, g1_d_host, hardware_fields, validate_g1
 from release import VERSION, SHA, binary, digest
 
 PROFILES = ('h2-plus-pc2', 'unitree-dev', 'agibot-dev', 'unitree-companion', 'agibot-companion')
@@ -80,8 +80,6 @@ def obstacles():
 def inventory():
     require(platform.system() == 'Linux' and Path('/run/systemd/system').is_dir(),
             'Linux with systemd is required on the target.')
-    machine = Path('/etc/machine-id').read_bytes()
-    require(re.fullmatch(rb'[0-9a-f]{32}', machine.strip()), 'Missing Linux machine identity')
     cpu = re.search(r'^(?:model name|Hardware)\s*:\s*(.+)$', Path('/proc/cpuinfo').read_text(), re.M)
     require(prop('NetworkManager.service', 'ActiveState') == 'active', 'NetworkManager must be active')
     version = run('nmcli', '-g', 'VERSION', 'general')
@@ -94,26 +92,46 @@ def inventory():
         if kind == 'wifi':
             ap = run('nmcli', '-g', 'WIFI-PROPERTIES.AP', 'device', 'show', iface)
             wifi.append(dict(interface=iface, state=state, ap=(ap == 'yes')))
-    return dict(hostname=platform.node(), arch=platform.machine(), device_id=digest(machine)[:12],
+    arch = platform.machine()
+    hardware = hardware_fields(ethernet, run)
+    links = []
+    for iface in ethernet + [item['interface'] for item in wifi]:
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,14}', iface):
+            continue
+        try:
+            mac = (Path('/sys/class/net')/iface/'address').read_text().strip()
+            if re.fullmatch(r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}', mac):
+                links.append(dict(mac=mac, kind='ethernet' if iface in ethernet else 'wifi'))
+        except OSError:
+            pass
+    return dict(hostname=platform.node(), arch=arch,
+                links=links, python_version='.'.join(map(str, sys.version_info[:2])),
+                agent_state=prop('viam-agent.service', 'ActiveState'),
+                guarded='/etc/systemd/system/viam-agent.service.d/40-robostore-wait.conf' in
+                        prop('viam-agent.service', 'DropInPaths').split(),
+                configured=present(CLOUD),
                 nm_version=version, wifi=wifi, cpu=cpu[1] if cpu else 'unknown',
                 has_viam=any(present(p) for p in (CLOUD, DEFAULTS, VIAM, RECEIPT)) or
                 prop('viam-agent.service', 'LoadState') != 'not-found' or obstacles(),
-                **hardware_fields(ethernet, run))
+                **hardware, **device_identity(arch, hardware))
 
 
-def validate(job, info):
+def validate_hardware(job, info):
     require(job['profile'] in PROFILES, 'An approved development PC or companion is required')
     require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._+-]{0,39}', job['model']), 'Invalid model')
     require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,47}', job['serial']), 'Invalid unit ID')
     require(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}', job['interface']), 'Invalid interface')
     require(re.fullmatch(r'[0-9a-f]{12}', job['device_id']) and job['device_id'] == info['device_id'],
-            'Linux device ID mismatch. Verify the computer before enrolling.')
+            'Device ID mismatch. Verify the computer before enrolling.')
     require(info['arch'] in SHA, 'Unsupported Linux architecture')
     profile = job['profile']
     model = re.sub('[^a-z0-9+]', '', job['model'].lower())
     hostname = info['hostname'].lower().split('.')[0]
     require(not re.search(r'(^|[-_])(pc[-_]?1|mcu|mdu|motion|controller|sport)([-_]|$)', hostname),
             'Platform or motion computer excluded')
+    is_g1_d = model in ('g1d', 'unitreeg1d')
+    if is_g1_d or g1_d_host(hostname):
+        require(profile == 'unitree-dev' and is_g1_d, 'G1-D requires its own Unitree development PC2 profile')
     if profile.endswith('-companion'):
         require(hostname != 'unitree-h2-pc2' and not info.get('pc2_ethernet'),
                 'Onboard PC2 detected. Verify the role and select the specific developer profile.')
@@ -123,13 +141,17 @@ def validate(job, info):
                 'H2 Plus requires the verified Intel i7 PC2 user-development computer')
     if profile.endswith('-dev'):
         if info.get('pc2_ethernet') or model.startswith(('unitreeg1', 'g1')) or re.search(r'(^|[-_])g1([-_]|$)', hostname):
-            require(profile == 'unitree-dev' and model in ('g1edu', 'unitreeg1edu'),
-                    'Only a verified G1 EDU PC2 supports onboard G1 intake')
-            validate_g1(info)
+            require(profile == 'unitree-dev' and (is_g1_d or model in ('g1edu', 'unitreeg1edu')),
+                    'Only a verified G1 EDU or G1-D PC2 supports onboard G1 intake')
+            validate_g1(info, 'G1-D' if is_g1_d else 'G1 EDU', hardware_only=True)
         require('h2plus' not in model and 'h2+' not in model and 'h2' not in hostname,
                 'Use the specific H2 Plus PC2 profile')
         require(not re.search(r'(?:agibot)?(?:x2|a3)', model),
                 'Use a dedicated companion for this restricted model')
+
+
+def validate(job, info):
+    validate_hardware(job, info)
     version = re.match(r'^(\d+)\.(\d+)', info['nm_version'])
     require(version and tuple(map(int, version.groups())) >= (1, 30), 'NetworkManager 1.30+ required')
     adapter = next((w for w in info['wifi'] if w['interface'] == job['interface']), None)

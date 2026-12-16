@@ -6,6 +6,7 @@ import fcntl
 from functools import lru_cache
 import hashlib
 import io
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -84,11 +85,22 @@ def canonical_key(public_key):
     return "ssh-ed25519 " + base64.b64encode(blob).decode("ascii")
 
 
+def link_local(host):
+    address, _, scope = host.partition('%')
+    if not re.fullmatch(r'(?:en\d+|eth\d+|en[a-z0-9]{1,12})', scope):
+        return False
+    try:
+        ip = ipaddress.IPv6Address(address)
+        return ip.is_link_local and ip.compressed == address
+    except ValueError:
+        return False
+
+
 def validate(job, *, probe=False):
     fields = TARGET if probe else TARGET + INSTALL
     if not isinstance(job, dict) or set(job) != set(fields) or any(type(v) is not str for v in job.values()):
         raise Rejected("incorrect or missing job fields")
-    if len(job["host"]) > 253 or not all(
+    if len(job["host"]) > 253 or not link_local(job["host"]) and not all(
         re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
         for label in job["host"].split(".")
     ):
@@ -123,6 +135,52 @@ def load_bundle(path):
     return data
 
 
+def cable_interface(host):
+    """Only allow the shared PC2 address on a directly attached wired subnet."""
+    def read(*args):
+        return subprocess.run(args, capture_output=True, text=True, timeout=6, check=True,
+                              env={"LC_ALL": "C", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}).stdout
+    try:
+        if sys.platform == "darwin":
+            route = read("/sbin/route", "-n", "get", host)
+            match = re.search(r"(?m)^\s*interface:\s*(en\d+)\s*$", route)
+            if match and "GATEWAY" not in route:
+                iface = match[1]
+                ports = read("/usr/sbin/networksetup", "-listallhardwareports")
+                ethernet = re.search(r"(?im)^Hardware Port: [^\n]*(?:Ethernet|\bLAN\b)[^\n]*\nDevice: "
+                                     + re.escape(iface) + r"$", ports)
+                state = read("/sbin/ifconfig", iface)
+                if ethernet and "status: active" in state and re.search(r"\binet 192\.168\.123\.\d+ ", state):
+                    return iface
+        elif sys.platform == "linux":
+            route = json.loads(read("ip", "-j", "route", "get", host))[0]
+            iface = route["dev"]
+            if ("gateway" not in route and re.fullmatch(r"(?:eth|en)[a-zA-Z0-9_.-]{1,13}", iface)
+                    and route.get("prefsrc", "").startswith("192.168.123.")
+                    and not (Path("/sys/class/net")/iface/"wireless").exists()):
+                return iface
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError):
+        pass
+    raise Rejected("Connect PC2 directly by Ethernet. Set the adapter to 192.168.123.99/24 with no gateway.")
+
+
+def trusted_cable_key(host):
+    """Look up the user's existing pin, including hashed OpenSSH known_hosts records."""
+    try:
+        known = Path.home()/".ssh"/"known_hosts"
+        result = subprocess.run(["/usr/bin/ssh-keygen", "-F", host, "-f", str(known)],
+                                text=True, capture_output=True, timeout=5)
+        entries = [s.split() for s in result.stdout.splitlines() if s and not s.startswith("#")]
+        if result.returncode == 0 and all(not e[0].startswith("@") for e in entries if e):
+            pins = {canonical_key(" ".join(e[1:3])) for e in entries if len(e) >= 3
+                    and (e[0] == host or e[0].startswith("|1|")) and e[1] == "ssh-ed25519"}
+            if len(pins) == 1:
+                return pins.pop()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    raise Rejected("No unique trusted PC2 host key. Verify the key locally or use the direct installer.")
+
+
 def run_remote(job, bundle, *, probe=False):
     target_args = ["probe"] if probe else ["install"]
     if not probe:
@@ -132,6 +190,61 @@ def run_remote(job, bundle, *, probe=False):
     command = [] if probe or job["user"] == "root" else ["/usr/bin/sudo", "-n", "--"]
     command.extend(["/usr/bin/python3", "-I", "-c", RECEIVER, str(len(bundle)),
                     hashlib.sha256(bundle).hexdigest(), *target_args])
+    return _exchange(job, command, bundle, timeout=20 if probe else 420)
+
+
+# Only copies an operator-selected, pinned file. Never execute the payload on receipt.
+TOOL_RECEIVER = """import hashlib, json, os, re, stat, sys, tempfile
+from pathlib import Path
+os.umask(0o077)
+name, size, checksum, expected, source = sys.argv[1:]
+def check(ok):
+    if not ok: sys.exit(65)
+check(os.geteuid() != 0 and not os.path.lexists('/etc/viam.json'))
+check(re.fullmatch('[a-z][a-z0-9_-]{0,39}', name) and 0 < int(size) <= 16777216)
+identity = (Path('/proc/device-tree/serial-number').read_bytes().rstrip(b'\\x00\\n\\r')
+            if source == 'jetson-serial' else Path('/etc/machine-id').read_bytes())
+check(hashlib.sha256(identity).hexdigest()[:12] == expected)
+data = sys.stdin.buffer.read(int(size) + 1)
+check(len(data) == int(size) and hashlib.sha256(data).hexdigest() == checksum)
+folder = Path.home()
+for part in ('.local', 'share', 'robostore-tools'):
+    folder = folder / part
+    folder.mkdir(mode=0o700, exist_ok=True)
+    info = folder.lstat()
+    check(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o022)
+dest = folder / name
+if os.path.lexists(dest):
+    info = dest.lstat()
+    check(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1
+          and stat.S_IMODE(info.st_mode) == 0o700 and info.st_size == len(data) and dest.read_bytes() == data)
+    result = 'already-installed'
+else:
+    with tempfile.NamedTemporaryFile(dir=str(folder)) as tmp:
+        tmp.write(data)
+        tmp.flush()
+        os.fchmod(tmp.fileno(), 0o700)
+        os.fsync(tmp.fileno())
+        os.link(tmp.name, dest)
+    result = 'installed'
+print(json.dumps({'status':result}))
+"""
+
+
+def send_tool(job, data, basename, sha256):
+    if (not re.fullmatch('[a-z][a-z0-9_-]{0,39}', basename)
+            or not 0 < len(data) <= 16 * 1024**2 or hashlib.sha256(data).hexdigest() != sha256
+            or job['user'] == 'root' or job['identity_source'] not in ('machine-id', 'jetson-serial')):
+        raise Rejected("Tool, account or identity is not eligible.")
+    command = ["/usr/bin/python3", "-I", "-c", TOOL_RECEIVER, basename, str(len(data)), sha256,
+               job["device_id"], job["identity_source"]]
+    status = _exchange(job, command, data, timeout=90).get("status")
+    if status not in ("installed", "already-installed"):
+        raise Rejected("Tool installation was not confirmed.")
+    return status
+
+
+def _exchange(job, command, bundle, *, timeout):
     options = [
         "BatchMode=yes", "IdentitiesOnly=yes", "PreferredAuthentications=publickey",
         "PasswordAuthentication=no", "KbdInteractiveAuthentication=no",
@@ -141,6 +254,8 @@ def run_remote(job, bundle, *, probe=False):
         "CheckHostIP=no", "ForwardAgent=no", "ClearAllForwardings=yes",
         "ControlMaster=no", "ConnectTimeout=8", "ConnectionAttempts=1",
     ]
+    if job["host"] == "192.168.123.164":
+        options.append("BindInterface=" + cable_interface(job["host"]))
     # Use a fresh private working directory so path expansion cannot affect the pin.
     with tempfile.TemporaryDirectory(prefix="viam-pin-") as work:
         publish(Path(work) / "known_hosts", "intake-target " + job["host_key"] + "\n")
@@ -150,7 +265,7 @@ def run_remote(job, bundle, *, probe=False):
         ssh.extend(["-l", job["user"], "--", job["host"], shlex.join(command)])
         try:
             result = subprocess.run(ssh, cwd=work, input=bundle, capture_output=True,
-                                    env={**os.environ, "LC_ALL": "C"}, timeout=420)
+                                    env={**os.environ, "LC_ALL": "C"}, timeout=timeout)
         except subprocess.TimeoutExpired:
             raise Rejected("operation timed out, verify robot state before retry") from None
     # Never surface the remote streams. They may include the card or other secrets.

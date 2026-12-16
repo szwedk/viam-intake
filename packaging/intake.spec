@@ -10,7 +10,7 @@ root = Path(SPECPATH).parent
 art = Path(os.environ['INTAKE_ARTWORK'])
 name = 'RoboStore Intake'
 archives = ['RoboStore-Viam.pyz', 'RoboStore-Viam-offline.pyz']
-resources = [(str(root / 'receive_g1.py'), '.')]
+resources = [(str(root / script), '.') for script in ('receive_g1.py', 'receive_auto.py', 'Receive.sh')]
 for archive in archives:
     for suffix in ('', '.sha256'):
         resources.append((str(root / 'dist' / (archive + suffix)), 'dist'))
@@ -46,7 +46,7 @@ exe = EXE(pyz, analysis.scripts, [], exclude_binaries=True,
 folder = COLLECT(exe, analysis.binaries, analysis.datas, name=name, upx=False)
 app = BUNDLE(
     folder, name=name + '.app', icon=str(art / 'Intake.icns'),
-    bundle_identifier='com.robostore.intake', version=os.environ.get('INTAKE_VERSION', '1.0.1'),
+    bundle_identifier='com.robostore.intake', version=os.environ.get('INTAKE_VERSION', '1.1.0'),
     info_plist={
         'CFBundleVersion': os.environ.get('INTAKE_BUILD', '1'),
         'LSBackgroundOnly': False, 'LSUIElement': True, 'NSHighResolutionCapable': True,

@@ -1,4 +1,4 @@
-"""Local G1 EDU setup and shared hardware checks. No SSH client or cloud login."""
+"""Local G1 EDU setup and shared G1 EDU / G1-D hardware checks."""
 import hashlib
 import json
 import os
@@ -15,15 +15,34 @@ ORIN_NX = re.compile(r"\bOrin[ _-]+NX\b", re.I)
 PC2_ADDRESS = "192.168.123.164"
 
 
-def hardware_fields(ethernet, run):
-    """Read local board and wired interface evidence. Never contact a network peer."""
-    board = ""
-    for file in ("/proc/device-tree/model", "/sys/firmware/devicetree/base/model"):
+def tree_value(field):
+    for directory in ("/proc/device-tree", "/sys/firmware/devicetree/base"):
         try:
-            board = Path(file).read_bytes().rstrip(b"\0").decode("ascii").strip()
+            return (Path(directory) / field).read_bytes().rstrip(b"\0\n\r").decode("ascii")
         except (OSError, UnicodeError):
             continue
-        break
+    return ""
+
+
+def device_identity(arch, hardware):
+    """Cloned Jetson images may share /etc/machine-id. Never export the raw serial."""
+    if arch == "aarch64" and hardware["pc2_ethernet"] and ORIN_NX.search(hardware["board_model"]):
+        serial = tree_value("serial-number")
+        if (not re.fullmatch(r"[A-Za-z0-9]{8,32}", serial) or not re.search(r"\d", serial)
+                or len(set(serial.lower())) == 1):
+            raise ValueError("Missing or invalid Jetson serial on Orin NX PC2. Verify this computer locally.")
+        value, source = serial.encode("ascii"), "jetson-serial"
+    else:
+        value = Path("/etc/machine-id").read_bytes()
+        if not re.fullmatch(rb"[0-9a-f]{32}", value.strip()):
+            raise ValueError("Missing Linux machine identity")
+        source = "machine-id"
+    return dict(device_id=hashlib.sha256(value).hexdigest()[:12], identity_source=source)
+
+
+def hardware_fields(ethernet, run):
+    """Read local board and wired interface evidence. Never contact a network peer."""
+    board = tree_value("model").strip()
     if not re.fullmatch(r"[ -~]{1,200}", board):
         board = ""
     pc2 = False
@@ -46,17 +65,33 @@ def eligible(info):
             and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,14}", w["interface"])]
 
 
-def validate_g1(info: dict):
-    """Require the documented G1 EDU PC2 variant. Physical SKU verification is separate."""
+def g1_d_host(host):
+    return bool(re.search(r"g1[-_]?d(?=$|[-_0-9]|pc[-_]?2)", host.split(".")[0], re.I))
+
+
+def validate_g1(info: dict, model="G1 EDU", *, hardware_only=False):
+    """Require a supported Jetson PC2. Physical SKU verification is separate."""
     host = info.get("hostname")
     if (not isinstance(host, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,253}", host)
-            or re.search(r"pc[-_]?1|mcu|mdu|motion|controller|sport|h2", host.split(".")[0], re.I)):
-        raise ValueError("Platform, motion or unrecognized computer. Verify the G1 EDU PC2 console.")
+            or re.search(r"pc[-_]?1|mcu|mdu|motion|controller|sport|h[12]|go2|g2|agibot|b2|r1",
+                         host.split(".")[0], re.I)):
+        raise ValueError("Platform, motion or unrecognized computer. Verify the G1 EDU or G1-D PC2.")
+    if model not in ("G1 EDU", "G1-D"):
+        raise ValueError("Select a verified G1 EDU or G1-D development PC2.")
+    if model == "G1-D":
+        if re.search(r"g1[-_]?edu", host.split(".")[0], re.I):
+            raise ValueError("G1 EDU computer name conflicts with G1-D selection.")
+        if info.get("identity_source") != "jetson-serial":
+            raise ValueError("G1-D requires a verified Jetson hardware identity.")
+    elif g1_d_host(host):
+        raise ValueError("G1-D computer detected. Use the G1-D workflow after checking the label.")
     board = info.get("board_model")
     if info.get("arch") != "aarch64" or not isinstance(board, str) or not ORIN_NX.search(board):
-        raise ValueError("This G1 EDU workflow requires a verified ARM64 Jetson Orin NX board.")
+        raise ValueError("This workflow requires a verified ARM64 Jetson Orin NX board.")
     if info.get("pc2_ethernet") is not True:
         raise ValueError("Expected G1 PC2 wired address absent. Verify the board without changing its network.")
+    if hardware_only:
+        return
     if not isinstance(info.get("wifi"), list) or not eligible(info):
         raise ValueError("No available hotspot-capable Wi-Fi radio on this PC2.")
     version = re.match(r"^(\d+)\.(\d+)", str(info.get("nm_version", "")))
@@ -145,6 +180,8 @@ def receive(bundle):
 
 
 def main():
+    if len(sys.argv) != 1:
+        sys.exit("This interactive helper accepts no options. For G1-D use bash Receive.sh --g1-d.")
     if sys.platform != "linux" or os.geteuid() != 0 or sys.version_info < (3, 10):
         sys.exit("Run sudo /usr/bin/python3 -I receive_g1.py on the G1 EDU PC2 with Python 3.10+.")
     if not sys.stdin.isatty() or not sys.flags.isolated:

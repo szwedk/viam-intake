@@ -1,6 +1,7 @@
 """Local receiving console. The browser never receives the operator's SSH private key."""
 import argparse
 import contextlib
+import fcntl
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
@@ -26,7 +27,7 @@ WEB = BASE / 'web'
 OFFLINE = BASE / 'dist' / receive_g1.BUNDLE
 ONLINE = BASE / 'dist/RoboStore-Viam.pyz'
 PORT = 8731
-VERSION = '1.0.1'
+VERSION = '1.1.0'
 MIME = {'.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
         '.woff2': 'font/woff2', '.css': 'text/css', '.html': 'text/html',
         '.js': 'application/javascript', '.txt': 'text/plain'}
@@ -56,6 +57,82 @@ def usb_kit(offline):
                      'Print /var/lib/robostore-viam/customer-card.html privately. Remove factory access before shipping.\n'
                      'A standard G1 needs a separate companion. Never use the motion controller.\n')
     return data.getvalue()
+
+
+def auto_kit(offline):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, 'w') as out:
+        for name in ('receive_g1.py', 'receive_auto.py', 'Receive.sh'):
+            out.writestr('Robot-Setup/' + name, (BASE/name).read_bytes())
+        out.writestr('Robot-Setup/dist/' + OFFLINE.name, offline)
+        out.writestr('Robot-Setup/dist/' + OFFLINE.name + '.sha256',
+                     f'{hashlib.sha256(offline).hexdigest()}  {OFFLINE.name}\n')
+        out.writestr('Robot-Setup/START-HERE.txt',
+                     'Keep the robot parked. Check the physical model and authorized development PC2.\n'
+                     'Open a terminal in this extracted folder on PC2. Never run on a controller.\n'
+                     'G1 EDU (Orin NX) or H2 Plus (Intel i7)   bash Receive.sh\n'
+                     'G1-D (Orin NX)   bash Receive.sh --g1-d\n'
+                     'Print the private card in ~/RoboStore-Cards/. For direct root installs use\n'
+                     '/var/lib/robostore-viam/customer-card.html. Remove factory access before shipping.\n')
+    return data.getvalue()
+
+
+def import_job(raw, defaults):
+    if not isinstance(raw, dict) or not all(isinstance(v, str) for v in raw.values()):
+        raise station.Rejected('Expected an approved robot record with text fields.')
+    job = {'identity': defaults.get('key', ''), 'user': defaults.get('user', ''), **raw}
+    folder = Path.home()/'.ssh'
+    key = job['identity']
+    name = Path(key).name
+    if (not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,100}', name)
+            or key not in (name, '~/.ssh/' + name, str(folder/name)) or folder.is_symlink()):
+        raise station.Rejected('Choose a key filename from your local .ssh directory.')
+    job['identity'] = str(folder/name)
+    try:
+        station.validate(job)
+    except OSError:
+        raise station.Rejected('Check the local SSH key and its file permissions.') from None
+    issue = intake_mcp.profile_issue(job)
+    if issue:
+        raise station.Rejected(issue)
+    return job
+
+
+def publish_batch(root, jobs):
+    """Validate all reservations while both the login agent and app worker are excluded."""
+    serials = {p.stem.casefold() for p in (root/'cards').glob('*.html')}
+    devices, pins = set(), set()
+    for folder in ('inbox', 'held', 'done'):
+        for path in (root/folder).glob('*.json'):
+            serials.add(path.stem.casefold())
+            station.private(path)
+            if path.stat().st_size > 16384:
+                raise station.Rejected('Review oversized records in the station queue before importing.')
+            previous = json.loads(path.read_bytes())
+            serials.add(previous['serial'].casefold())
+            devices.add(previous['device_id'])
+            pins.add(station.canonical_key(previous['host_key']))
+    pending = {}
+    for job in jobs:
+        serial, device, pin = job['serial'].casefold(), job['device_id'], job['host_key']
+        if serial in serials or device in devices or pin in pins:
+            raise station.Rejected('Duplicate unit, computer ID or SSH host key. Check the list and queue.')
+        serials.add(serial)
+        devices.add(device)
+        pins.add(pin)
+        data = json.dumps(job, indent=2) + '\n'
+        if len(data.encode()) > 16384:
+            raise station.Rejected('Approval exceeds the station record limit.')
+        pending[root/'inbox'/(job['serial']+'.json')] = data
+    created = []
+    try:
+        for path, data in pending.items():
+            station.publish(path, data)
+            created.append(path)
+    except OSError:
+        for path in created:
+            path.unlink(missing_ok=True)
+        raise
 
 
 def job_labels(root):
@@ -103,6 +180,7 @@ class Console:
         self.lock = threading.Lock()
         self.wake = threading.Event()
         self.stopping = threading.Event()
+        self.worker_thread = None
         self.active = False
         self.fault = False
 
@@ -122,7 +200,48 @@ class Console:
                 self.active = False
             self.wake.wait(30)
 
-    def probe(self, fields, token):
+    def import_jobs(self, fields, token):
+        with self.accounts.lock, self.lock:
+            defaults = self.accounts.profile(token)['profile']
+            if (set(fields) != {'jobs'} or not isinstance(fields['jobs'], list)
+                    or not 1 <= len(fields['jobs']) <= 100):
+                raise station.Rejected('Select a list of 1 to 100 approved robots.')
+            jobs = [import_job(job, defaults) for job in fields['jobs']]
+            with (self.root/'.lock').open('a') as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise station.Rejected('Station busy. Retry when the current check finishes.') from None
+                publish_batch(self.root, jobs)
+            self.wake.set()
+            return {'queued': [job['serial'] for job in jobs]}
+
+    def cable(self, fields, token):
+        if set(fields) != {'model'} or fields['model'] not in ('G1 EDU', 'G1-D'):
+            raise station.Rejected('Select the physical G1-D or G1 EDU label.')
+        defaults = self.accounts.profile(token)['profile']
+        if not defaults.get('key') or not defaults.get('user'):
+            raise station.Rejected('Save your SSH username and key filename in your operator profile first.')
+        host = receive_g1.PC2_ADDRESS
+        pin = station.trusted_cable_key(host)
+        target = station.validate(dict(host=host, user=defaults['user'], host_key=pin,
+                                  identity=str(Path.home()/'.ssh'/defaults['key'])), probe=True)
+        info = station.run_remote(target, self.online, probe=True)
+        radios = receive_g1.eligible(info)
+        if info.get('has_viam') is not False or len(radios) != 1 or info.get('identity_source') != 'jetson-serial':
+            raise station.Rejected('Expected a fresh Jetson PC2 with a hardware ID and one eligible radio.')
+        device = info['device_id']
+        job = dict(target, model=fields['model'], profile='unitree-dev', serial='ID-' + device.upper(),
+                   interface=radios[0]['interface'], device_id=device)
+        station.validate(job)
+        import intake
+        try:
+            intake.validate(job, info)
+        except ValueError as error:
+            raise station.Rejected(str(error)) from None
+        return self.import_jobs({'jobs': [job]}, token)
+
+    def probe(self, fields, token, *, pair=False):
         # Never accept user-selected program paths or a key upload through HTTP.
         if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,100}', fields['key']):
             raise station.Rejected('Enter a private key filename from your .ssh directory.')
@@ -131,11 +250,26 @@ class Console:
                                     host_key=fields['host_key']), probe=True)
         if fields.get('verified') is not True:
             raise station.Rejected('Verify the public key against the developer computer first.')
-        if fields['profile'] not in station.PROFILES or not re.fullmatch(station.SERIAL, fields['serial']):
+        serial = fields.get('serial', '')
+        if fields['profile'] not in station.PROFILES or (not (pair and serial == '') and not re.fullmatch(station.SERIAL, serial)):
             raise station.Rejected('Check the computer role and serial.')
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._+-]{0,39}', fields['model']):
             raise station.Rejected('Check the model name.')
         info = station.run_remote(job, self.online, probe=True)
+        if pair:
+            import devices
+            options = receive_g1.eligible(info)
+            if len(options) != 1:
+                raise station.Rejected('Pairing needs one eligible Wi-Fi adapter. Review this computer locally.')
+            job.update(profile=fields['profile'], model=fields['model'], device_id=info['device_id'],
+                       serial=serial or ('ID-' + info['device_id'].upper()), interface=options[0]['interface'])
+            with self.accounts.lock, self.lock:
+                self.accounts.authorize(token)
+                try:
+                    devices.remember(self.root, job, info)
+                except ValueError as error:
+                    raise station.Rejected(str(error)) from None
+            return {'message': 'Paired ' + job['model'] + ' with this station. No software installed.'}
         if info.get('has_viam') is not False:
             raise station.Rejected('Existing or uncertain Viam state. Review this computer locally.')
         options = receive_g1.eligible(info)
@@ -150,7 +284,7 @@ class Console:
         except ValueError as error:
             raise station.Rejected(str(error)) from None
         public = {}
-        for k in ('hostname','arch','cpu','nm_version','device_id','board_model'):
+        for k in ('hostname','arch','cpu','nm_version','device_id','board_model','identity_source'):
             value = info.get(k, '')
             if not isinstance(value, str) or not re.fullmatch(r'[ -~]{0,253}',value):
                 raise station.Rejected('Unexpected computer identification.')
@@ -224,6 +358,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_body({'version':VERSION,'station':'robostore-intake',
                                    'registered': self.server.console.accounts.registered,
                                    'challenge':hashlib.sha256(self.server.console.token.encode()).hexdigest()})
+        if path == '/Robot-Setup.zip':
+            return self.send_body(auto_kit(self.server.console.offline), 'application/zip', filename='Robot-Setup.zip')
         if path == '/G1-Setup.zip':
             return self.send_body(usb_kit(self.server.console.offline), 'application/zip',filename='G1-Setup.zip')
         name = 'index.html' if path == '/' else path[1:]
@@ -244,7 +380,7 @@ class Handler(BaseHTTPRequestHandler):
         token = self.headers.get('X-Intake-Session', '')
         try:
             size = int(self.headers['Content-Length'])
-            if not 0 < size <= 16384:
+            if not 0 < size <= (512 * 1024 if self.path == '/api/import' else 16384):
                 return self.send_body({}, code=413)
             fields = json.loads(self.rfile.read(size))
             if not isinstance(fields, dict):
@@ -263,7 +399,21 @@ class Handler(BaseHTTPRequestHandler):
                     result = c.accounts.logout(token)
                     c.pending.clear()
             elif self.path == '/api/queue':
-                result = dict(jobs=job_labels(c.root), busy=c.active, fault=c.fault)
+                watching = bool(c.worker_thread and c.worker_thread.is_alive() and not c.stopping.is_set())
+                result = dict(jobs=job_labels(c.root), busy=c.active, fault=c.fault, watching=watching)
+            elif self.path == '/api/import':
+                result = c.import_jobs(fields, token)
+            elif self.path == '/api/cable':
+                result = c.cable(fields, token)
+            elif self.path == '/api/devices':
+                import devices
+                result = devices.dashboard(c.root, c.online)
+                c.accounts.authorize(token)
+            elif self.path == '/api/device':
+                import devices
+                result = devices.act(c, fields, token)
+            elif self.path == '/api/pair':
+                result = c.probe(fields, token, pair=True)
             elif self.path == '/api/probe':
                 result = c.probe(fields, token)
             elif self.path == '/api/approve':
@@ -345,6 +495,7 @@ def start(root, port, browser):
                 f'<p><a href="{launch}" rel="noreferrer">Create the local operator profile</a></p></html>'))
         station.publish(session, json.dumps({'url':url,'session':c.token}))
         worker = threading.Thread(target=c.worker,daemon=True)
+        c.worker_thread = worker
         worker.start()
         try:
             if sys.stdout:
@@ -387,7 +538,11 @@ def main():
         import card
         assert intake.validate and card.render and (WEB/'index.html').read_bytes()
         checked(ONLINE)
-        kit = usb_kit(checked(OFFLINE))
+        offline = checked(OFFLINE)
+        with zipfile.ZipFile(io.BytesIO(auto_kit(offline))) as z:
+            if z.testzip() or 'Robot-Setup/Receive.sh' not in z.namelist():
+                raise SystemExit('Incomplete automatic installer.')
+        kit = usb_kit(offline)
         with zipfile.ZipFile(io.BytesIO(kit)) as z:
             if z.testzip() or 'G1-Setup/receive_g1.py' not in z.namelist():
                 raise SystemExit('Incomplete USB installer.')

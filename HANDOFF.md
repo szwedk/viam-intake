@@ -1,42 +1,59 @@
-# Receiving handoff
+# Receiving handoff · 1.1.0
+
+## Receive one robot
+
+Use an authorized **development PC2** with one eligible Wi-Fi adapter. Verify Intel i7 for H2 Plus or Jetson Orin NX for G1 EDU and G1-D. No station, SSH key, GitHub login or Intake profile required.
+
+1. Park the robot. Follow the vendor’s service procedure and verify the chassis serial and [PC2 requirements](README.md#compatibility-and-ownership). Never use PC1 or a motion controller. **Hold the [pilot G1-D](VALIDATION.md#physical-g1-d-pilot)** for review. Its software and port conflicts prevent native hotspot setup.
+2. Download [Robot-Setup.zip](https://github.com/szwedk/viam-intake/releases/latest/download/Robot-Setup.zip) and [Robot-Setup.zip.sha256](https://github.com/szwedk/viam-intake/releases/latest/download/Robot-Setup.zip.sha256) into the same folder. Check the download there. On macOS run the command below. On Linux use `sha256sum --check Robot-Setup.zip.sha256`.
+
+   ```sh
+   shasum -a 256 -c Robot-Setup.zip.sha256
+   ```
+
+3. After verification, transfer the full extracted folder to PC2 by controlled USB or authorized admin session. In `Robot-Setup` **on PC2**, run only the matching command and approve the administrator prompt.
+   - **G1-D** with verified Orin NX PC2 — `bash Receive.sh --g1-d`
+   - **G1 EDU or H2 Plus** — `bash Receive.sh`
+
+4. Wait for **staged** or **already-staged**. Wi-Fi stays connected. Viam starts on a later eligible boot. Direct installs stay off the dashboard.
+5. Record the displayed unit ID beside the chassis serial in private inventory. Orin NX PC2 uses a hash of the Jetson hardware serial. H2 Plus uses the Linux machine ID hash. Print the matching HTML file from `~/RoboStore-Cards/` on PC2. The root-only original is `/var/lib/robostore-viam/customer-card.html`. A root session without a sudo user gets only the original. Follow the [shipment checklist](#before-any-shipment).
+
+To enter a chassis serial or select a radio on a fresh EDU, use [guided G1 setup](G1.md). A standard G1 requires an approved companion. [Check AgiBot requirements](README.md#compatibility-and-ownership).
 
 ## Set up a station once
 
-1. Download the [latest release](https://github.com/szwedk/viam-intake/releases/latest) and the matching SHA-256 file. On macOS use the DMG for your Mac. On macOS or Linux with Python 3.10+ use the assembled portable ZIP. Check the digest before opening it. Example on macOS from the downloads folder, using the matching filename.
+1. Choose the [Mac DMG or portable kit](README.md#optional-downloads). Check the matching release checksum as above, using the downloaded filename.
+2. Drag **RoboStore Intake** to Applications and launch it. The DMGs are ad hoc signed without Apple notarization. If blocked, follow your organization's review process or use the verified portable ZIP. For the portable kit, run `python3 app.py` from the extracted folder with Python 3.10+.
+3. Use the private page that opens to enter your name, station, work email and a unique local password of at least 12 characters. Under **SSH defaults**, optionally enter your approved username and the filename of your key in `~/.ssh`. Click your name to edit them later.
+4. Start at **Connected robots**. Choose the route that matches your unit.
+   - **Receive by cable** for a [fresh G1-D or G1 EDU](G1.md#receive-by-cable). Use direct wired Ethernet on `192.168.123.0/24`, saved SSH defaults and a verified key for `192.168.123.164` in `~/.ssh/known_hosts`. Selecting the model authorizes automatic staging.
+   - **Import approved robots** for a [verified list](STATION.md#import-pre-approved-inventory).
+   - **Manual setup options → Check a computer** for one SSH host. Confirm the verified key, board, model, serial, ID and adapter before typing `APPROVE`.
+5. Keep the station awake and running. When the queue shows **staged**, select **Save private card**. Print it privately and match it to the box.
 
-   ```sh
-   shasum -a 256 -c RoboStore-Intake-macOS-arm64.dmg.sha256
-   ```
+Return at [localhost](http://127.0.0.1:8731/) while the app is running. First registration requires the private launch link. With `--no-browser`, open `setup.html` in the station folder. Never share it. It expires on registration or shutdown. A new sign-in, sign-out, shutdown or eight hours ends the session. **Signing out leaves approved jobs active.**
 
-2. Open the disk image, drag **RoboStore Intake** to Applications and launch it. These internal pilot builds have an ad hoc signature and no Apple notarization. If macOS blocks the app, follow your organization's review process or use the verified portable kit. For the portable kit, open a terminal in the extracted folder containing `app.py` and run `python3 app.py`. The app opens a local page on port 8731. Leave it running for queued jobs.
-3. Choose your name, station name, work email and a unique local password. Expand **SSH defaults** if you have an authorized username and key filename in your own `~/.ssh` folder. Your profile fills these fields on each check. Click your name to edit it. There is one profile per operating system user. Keep separate OS logins on shared computers.
-4. To return, launch the app and sign in on [this computer](http://127.0.0.1:8731/). First registration requires the link opened by the app. With `--no-browser`, open the private `setup.html` in the station folder while the app is running. Never send the link to anyone. It expires on registration or shutdown. New sign-in, sign-out, shutdown or eight hours ends the current session. Sign-out leaves previously authorized jobs active.
-
-The email identifies the local profile. There is no email verification, central identity provider or cloud password recovery. Viam and DWService logins happen on their own sites. The installer contains no store account. Never paste customer credentials, private key contents or service passwords into Intake. Protect the OS account and use disk encryption. Local administrators and processes running as that user can access station files. The app password gates browser access only.
-
-## Choose one route
-
-**A new G1 EDU with authorized PC2 console access** — select **Open G1 setup**. Download the kit, transfer the extracted folder to the development computer, run the displayed command on PC2, enter the label serial and approve. Print the root-only card from PC2. USB installs work independently of the station queue. See [the exact G1 procedure](G1.md). A standard G1 requires a separate approved Linux companion for this workflow.
-
-**A computer with approved SSH access** — select **Check a computer**. Confirm its role, enter the model, serial, address and independently verified public host key. Match the reported computer ID and adapter before typing APPROVE. After staging select **Save private card**. Print privately, then remove extra copies, including in Downloads and the print queue, under your retention policy. Keep the robot parked and use the vendor's service procedure.
-
-**Preapproved batches** — import a trusted manifest for each specific computer before delivery. Keep the worker running on a workstation with access to those computers. The station retries pending jobs every 30 seconds. Jobs are local to that station. See [the manifest fields and worker setup](STATION.md). For supplier-prepared images, use [first-boot staging](README.md#supplier-image).
+Each OS user has one profile. Use separate OS logins and disk encryption. The app password gates browser access only. Local administrators and processes running as the operator can access station files. There is no email verification, central identity provider or cloud reset. Keep Viam and DWService logins on their own sites. Never enter service passwords, private key contents or customer credentials into Intake.
 
 ## Held or interrupted
 
-Keep the unit on hold. Inspect its private reason file in `~/.robostore-viam/held` and the authorized developer console. Check the host key, serial, board role, adapter, Viam state and root-owned receipt. A dropped connection can occur after a successful install. Preserve any claim or card. Never clear a claim or change a host pin to make a check pass. Resolve the cause, archive the held record outside the active queue under the same private permissions, and approve again only when the device state is understood. If a receipt exists, recover the original card from the computer.
+Keep the unit on hold. Older Orin NX receipts using the Linux machine ID require review against the Jetson hardware identity. Never rewrite a receipt or erase a prior installation to bypass this check. For a queue job, check the private reason in `~/.robostore-viam/held/`. For either route, inspect the authorized console and `/var/lib/robostore-viam/receipt.json`. A dropped connection or failed print copy can follow a successful install. Verify the board, serial, adapter, existing Viam state and any SSH host key. Preserve claims, receipts and cards. Never change a host pin to make a check pass.
+
+Recover the original card from the verified, unclaimed computer. A direct rerun can re-export an intact matching installation. If a queue job needs reapproval, resolve the cause first and archive the held record privately outside the queue.
 
 ## Before any shipment
 
-- Confirm the model, firmware and radio combination passed a pilot. See [validation and open tests](VALIDATION.md). A staged receipt only confirms the preinstall.
-- Match the card to the physical serial or recorded machine-ID cross-reference. Place it inside the correct box. Keep its password and QR private.
-- Retire warehouse Wi-Fi credentials, temporary support accounts, SSH authorizations and any remote support enrollment through the approved vendor process. The intake tool leaves these untouched. Preserve vendor networking.
-- Leave the unit unclaimed. The customer creates their own account and machine at [Viam](https://app.viam.com/). They join the card’s protected Wi-Fi, use [the local portal](http://viam.setup/) to supply Wi-Fi and their machine credentials, then check **Live**. The server downloads after setup. Robot-specific integrations require separate work.
+Skip hotspot instructions for incompatible systems. See the [existing-network alternative](G1.md#customer-setup-without-a-hotspot).
+
+- Confirm the model, firmware and radio passed a dedicated pilot, including a cold boot away from receiving Wi-Fi, a physical phone joining the hotspot, customer Wi-Fi setup, a test machine reaching **Live**, and vendor network isolation. [Review open tests](VALIDATION.md). A staged receipt confirms the preinstall only. Never claim a sale unit during QA.
+- Retire saved warehouse Wi-Fi credentials, temporary support accounts, SSH authorizations and remote support enrollment through the vendor-approved process. Intake leaves them untouched. Preserve vendor networking.
+- Match the card to the physical serial or recorded unit ID and place **only the private setup card** in the box for Viam onboarding. Remove extra copies from Downloads, print folders and queues under your retention policy. Never put cards on reusable installer media.
+- Leave the robot unclaimed. The buyer uses [their own Viam account and machine](README.md#customer-setup). The QR joins the hotspot, and the local page accepts machine credentials. The server downloads after setup. Robot-specific integrations require separate work.
 
 ## Updates and support
 
-Use **Updates** to open GitHub Releases. Wait for active jobs to finish and check the queue before upgrading. Quit the station, verify the next download, then replace the app or extract a new kit into a separate directory. The profile, queue and cards stay in the private station folder. If you installed the optional login worker, stop it with `python3 mac_station.py stop` and start it again from the updated kit. Confirm the displayed version and queue before approving another unit.
+Use **Updates** to open GitHub Releases. Finish active jobs, check the queue and quit. Stop any login worker with `python3 mac_station.py stop`. Verify and replace the app or extract a fresh kit. Restart the worker from the updated kit and check the version and queue. Profiles, jobs and cards stay in the station folder.
 
-For a forgotten local password, ask the OS account owner to quit the station, protect the queue and move only `operator.json` from the private station directory to a secure backup. Relaunch and create a new profile. This is a local reset and preserves all prior approvals and private cards. An operator change on shared equipment should use a new OS account and a reviewed handoff.
+To reset a forgotten password, the OS account owner should quit, secure the queue and move only `~/.robostore-viam/operator.json` to a private backup. Relaunch and create a profile. Prior approvals and cards remain. Use a new OS account for a different operator.
 
 Use [MCP setup](MCP.md) for read-only station checks. Never put real cards, approval files, contact information, serials, IP addresses, logs, screenshots of sign-in pages or support credentials in public GitHub issues.

@@ -4,6 +4,7 @@ import hashlib
 from contextlib import redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -23,6 +24,82 @@ KEY = "ssh-ed25519 " + base64.b64encode(
 SECRET = "SampleNotReal12345"
 SSID = "RoboStore-H2Plus-ABCDEF01"
 PAGE = card.render("H2 Plus", "H2A123", SSID, SECRET)
+
+
+class ToolReceiverTests(unittest.TestCase):
+    def test_file_transfer_is_user_only_pinned_and_never_executes_or_replaces(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            hardware = home / "serial"
+            hardware.write_bytes(b"fixture-12345\x00")
+            device = hashlib.sha256(b"fixture-12345").hexdigest()[:12]
+            code = (station.TOOL_RECEIVER.replace("/proc/device-tree/serial-number", str(hardware))
+                    .replace("/etc/viam.json", str(home / "viam.json")))
+            # Linux container tests may be running as uid 0. Exercise the dedicated non-root guard there.
+            def send(body, target=device):
+                digest = hashlib.sha256(body).hexdigest()
+                return subprocess.run([sys.executable, "-I", "-c", code, "example", str(len(body)),
+                                       digest, target, "jetson-serial"], env={"HOME": temp},
+                                      input=body, cwd=temp, capture_output=True)
+            body = b"#!/bin/sh\ntouch ran\n"
+            dest = home / ".local/share/robostore-tools/example"
+            self.assertNotEqual(send(body, "0"*12).returncode, 0)
+            self.assertFalse(dest.exists())
+            result = send(body)
+            if os.geteuid() == 0:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(dest.exists())
+                return
+            self.assertEqual(json.loads(result.stdout), {"status": "installed"})
+            self.assertEqual(dest.read_bytes(), body)
+            self.assertEqual(dest.stat().st_mode & 0o777, 0o700)
+            self.assertFalse((home / "ran").exists())
+            self.assertEqual(json.loads(send(body).stdout), {"status": "already-installed"})
+            self.assertNotEqual(send(b"different").returncode, 0)
+            self.assertEqual(dest.read_bytes(), body)
+            (home / "viam.json").touch()
+            self.assertNotEqual(send(body).returncode, 0)
+
+
+class CableTests(unittest.TestCase):
+    HOST = "192.168.123.164"
+
+    @patch("station.sys.platform", "darwin")
+    def test_direct_route_is_wired_and_on_subnet(self):
+        route = "interface: en12\nflags: <UP,HOST>\n"
+        ports = "Hardware Port: USB 10/100/1000 LAN\nDevice: en12\n"
+        state = "inet 192.168.123.99 netmask 0xffffff00\nstatus: active"
+        for parts in ((route, ports, state), (route + "GATEWAY", ports, state),
+                      (route, ports.replace("LAN", "Wi-Fi"), state),
+                      (route, ports, state.replace("123", "1")), (route, ports, "status: inactive")):
+            with patch("station.subprocess.run", side_effect=[
+                    subprocess.CompletedProcess([], 0, output) for output in parts]):
+                if parts == (route, ports, state):
+                    self.assertEqual(station.cable_interface(self.HOST), "en12")
+                else:
+                    with self.assertRaises(station.Rejected):
+                        station.cable_interface(self.HOST)
+
+    @patch("station.sys.platform", "linux")
+    def test_linux_rejects_routed_targets(self):
+        route = dict(dev="eth0", prefsrc="192.168.123.99")
+        with patch("station.subprocess.run", side_effect=[
+                subprocess.CompletedProcess([], 0, json.dumps([record])) for record in
+                (route, dict(route, gateway="192.168.123.1"), dict(route, dev="wlan0"))]):
+            self.assertEqual(station.cable_interface(self.HOST), "eth0")
+            for _ in range(2):
+                with self.assertRaises(station.Rejected):
+                    station.cable_interface(self.HOST)
+
+    def test_lookup_requires_one_specific_trusted_key(self):
+        good = self.HOST + " " + KEY
+        for case in (good, "", "* " + KEY, "@revoked " + good, good + "\n@revoked " + good):
+            with patch("station.subprocess.run", return_value=subprocess.CompletedProcess([], 0, case)):
+                if case == good:
+                    self.assertEqual(station.trusted_cable_key(self.HOST), KEY)
+                else:
+                    with self.assertRaises(station.Rejected):
+                        station.trusted_cable_key(self.HOST)
 
 
 class StationTests(unittest.TestCase):

@@ -11,7 +11,10 @@ def render(model: str, serial: str, ssid: str, password: str, *, sample: bool = 
     """Return a single HTML document. The QR carries only the robot hotspot details."""
     wifi = make_wifi_data(ssid=ssid, password=password, security="WPA")
     qr = segno.make_qr(wifi, error="q", encoding="utf-8")
-    return _CARD.substitute(
+    # Stations verify existing cards byte for byte. Keep the original template
+    # for devices issued before the switch to the Viam hotspot prefix.
+    template = _VIAM_CARD if ssid.startswith("viam-setup-") else _CARD
+    return template.substitute(
         model=escape(model),
         serial=escape(serial),
         ssid=escape(ssid),
@@ -19,6 +22,90 @@ def render(model: str, serial: str, ssid: str, password: str, *, sample: bool = 
         qr=qr.svg_inline(omitsize=True, border=4, svgclass=None),
         sample='<strong class="sample">Sample only · Fictional setup details</strong>' if sample else "",
     )
+
+
+_VIAM_CARD = Template("""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Connect your robot to Viam</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; color: #161616; background: #f5f5f5; font: 16px/1.45 "Helvetica Neue", Arial, sans-serif }
+main { max-width: 44rem; margin: 2rem auto; padding: 2.5rem; background: white; overflow-wrap: anywhere }
+header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5em; border-top: 4px solid; padding-top: .8em }
+header, dd { font: bold .95em/1.5 Menlo, Consolas, monospace }
+h1, h2, p, figure, dd { margin: 0 }
+h1 { margin: .8em 0 .6em; font-size: clamp(1.8rem, 5vw, 2.4rem); line-height: 1.1; letter-spacing: -.04em }
+h2 { font-size: 1.23em; line-height: 1.25; margin-bottom: .35em }
+section { padding: 1.2em 0; border-top: 1px solid #ccc }
+p + p { margin-top: .5em }
+a { color: inherit; text-underline-offset: .16em }
+.join { display: grid; grid-template-columns: minmax(0, 1fr) 11em; align-items: center; gap: 1em }
+dl { margin: .8em 0 0 }
+dt, footer { color: #444; font-size: .9em }
+dd { user-select: all; white-space: pre-wrap }
+dd + dt { margin-top: .45em }
+figure { text-align: center; font-size: .9em }
+svg { display: block; width: 100%; height: auto; background: white; shape-rendering: crispEdges }
+footer { border-top: 2px solid #161616; padding-top: .9em }
+.sample { color: #942900 }
+@media screen and (max-width: 44rem) {
+  main { margin: 0; padding: 1.25rem }
+}
+@media screen and (max-width: 36rem) {
+  .join { grid-template-columns: 1fr }
+  figure { width: min(100%, 13em); justify-self: center }
+}
+@page { margin: 14mm }
+@media print {
+  body { font-size: 11pt; background: white }
+  main { margin: 0; padding: 0; max-width: none }
+  section, footer { break-inside: avoid }
+  .join { grid-template-columns: minmax(0, 1fr) 44mm }
+}
+</style>
+</head>
+<body>
+<main>
+<header><span>$model</span><span>Unit ID&nbsp; $serial</span></header>
+$sample
+<h1>Connect your robot to Viam</h1>
+<section>
+  <h2>1. Sign in to Viam</h2>
+  <p>While online, open <a href="https://app.viam.com/">app.viam.com</a> on your phone.
+  Sign in or create your own account. Choose your organization and location, then select
+  <strong>Add machine</strong>. Name it and leave it empty.</p>
+  <p>Open the status menu beside the machine name and copy <strong>Machine cloud credentials</strong>.</p>
+</section>
+<section class="join">
+  <div>
+    <h2>2. Join the robot’s hotspot</h2>
+    <p>Power on the robot. After about two minutes, scan the QR code or join manually.
+    Stay connected if you see “No internet.”</p>
+    <dl><dt>Network</dt><dd>$ssid</dd><dt>Password</dt><dd>$password</dd></dl>
+  </div>
+  <figure><div role="img" aria-label="Wi-Fi code for the robot’s hotspot">$qr</div>
+    <figcaption>Scan to join Wi-Fi</figcaption>
+  </figure>
+</section>
+<section>
+  <h2>3. Connect to your Wi-Fi</h2>
+  <p>If <strong>Smart Machine Setup</strong> doesn’t open, visit <a href="http://viam.setup/">http://viam.setup/</a>
+  or <a href="http://10.42.0.1/">http://10.42.0.1/</a>.</p>
+  <p>Choose your home Wi-Fi and enter its password. Paste the credentials from step 1 into
+  <strong>Device Config</strong> and tap <strong>Save</strong>.</p>
+  <p>Rejoin your usual Wi-Fi. In a few minutes, look for <strong>Live</strong> in
+  <a href="https://app.viam.com/fleet/machines">Viam Fleet</a>.</p>
+</section>
+<footer><strong>Keep this card private.</strong> Never enter your Viam account password in Device Config.</footer>
+</main>
+</body>
+</html>
+""")
 
 
 _CARD = Template("""<!doctype html>

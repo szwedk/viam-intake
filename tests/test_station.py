@@ -145,6 +145,31 @@ class CableTests(unittest.TestCase):
                     with self.assertRaises(station.Rejected):
                         station.trusted_cable_key(self.HOST)
 
+    def test_cable_batch_selects_only_a_preverified_key(self):
+        def fixture_key(octet):
+            wire = base64.b64decode(KEY.split()[1])[:-32] + octet * 32
+            return "ssh-ed25519 " + base64.b64encode(wire).decode()
+
+        host = "192.168.123.164"
+        entry = lambda key: host + " " + key + "\n"
+        first, second = entry(KEY), entry(fixture_key(b"b"))
+        known = subprocess.CompletedProcess([], 0, first + second)
+        for reply in (second, first + second, "", entry(fixture_key(b"z")), second.replace(host, "other")):
+            with patch("station.cable_interface", return_value="en7") as wired, patch(
+                    "station.subprocess.run", side_effect=[known, subprocess.CompletedProcess([], 0, reply)]) as run:
+                if reply == second:
+                    self.assertEqual(station.trusted_cable_key(host), fixture_key(b"b"))
+                else:
+                    with self.assertRaises(station.Rejected):
+                        station.trusted_cable_key(host)
+                wired.assert_called_once_with(host)
+                self.assertEqual(run.call_args.args[0][-1], host)
+        with patch("station.cable_interface", side_effect=station.Rejected("No cable")), patch(
+                "station.subprocess.run", return_value=known) as run:
+            with self.assertRaises(station.Rejected):
+                station.trusted_cable_key(host)
+            self.assertEqual(run.call_count, 1)
+
 
 class StationTests(unittest.TestCase):
     def setUp(self):

@@ -25,7 +25,7 @@ def check(ok, reason):
 
 
 def inputs():
-    for name in ('app.py', 'web/index.html', 'web/style.css', 'web/app.js', 'web/OFL.txt',
+    for name in ('app.py', 'prepare_customer.py', 'web/index.html', 'web/style.css', 'web/app.js', 'web/OFL.txt',
                  *RECEIVERS, 'intake_mcp.py', 'station.py', 'accounts.py'):
         path = ROOT / name
         check(path.is_file() and not path.is_symlink() and path.read_bytes(), f'Missing source file {name}')

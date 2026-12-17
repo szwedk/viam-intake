@@ -1,4 +1,4 @@
-# RoboStore Intake MCP · 1.3.0
+# RoboStore Intake MCP · 1.4.0
 
 Use this local [Model Context Protocol](https://modelcontextprotocol.io/docs/develop/connect-local-servers) server to check the receiving queue, validate proposed intake details and prepare an operator handoff. Each colleague runs the server under their own receiving account. A colleague on a separate laptop sees only that laptop’s queue.
 

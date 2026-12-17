@@ -1,10 +1,29 @@
-# Receiving handoff · 1.3.0
+# Receiving handoff · 1.4.0
 
 ## Receive one robot
 
 Park the robot. Follow the vendor’s service procedure, confirm the chassis model and select the authorized development PC2. Verify Intel i7 for H2 Plus or Jetson Orin NX for G1 EDU and G1-D. Never use PC1 or a motion controller.
 
-For a fresh, qualified computer, [set up a station](#set-up-a-station-once), pair it and choose [**Prepare for customer**](#prepare-for-customer) over direct Ethernet. Use this path first if you want the automatic hotspot test. For the [pilot G1-D](VALIDATION.md#physical-g1-d-pilot), use the existing network and preserve Unitree Upgrade.
+For an eligible G1, use the [Ethernet shortcut](#ethernet-shortcut). For other fresh, qualified computers, [set up a station](#set-up-a-station-once), pair and choose [**Prepare for customer**](#prepare-for-customer) over direct Ethernet. For the [pilot G1-D](VALIDATION.md#physical-g1-d-pilot), use the existing network and preserve Unitree Upgrade.
+
+## Ethernet shortcut
+
+**Before receiving a batch** — Set up a local operator profile using steps 1–3 [below](#set-up-a-station-once). Save the authorized SSH username and key filename. Use a dedicated station Ethernet adapter on `192.168.123.0/24` with no gateway. [Check PC2 access and trust](G1.md#connect-by-cable) in advance. Each computer needs its own trusted host key and a working approved SSH admin path. Keep keys and inventory private. The installer never adds SSH access.
+
+**For each robot**
+
+1. Check the model label and connect only its approved PC2. In **Customer setup**, press **Prepare G1 EDU** or **Prepare G1-D** once. No pairing, serial entry, separate software selection or Wi-Fi login is required. Keep the Mac awake and the cable attached.
+2. Wait for **Ready for customer setup**. A fresh Ethernet session verifies the computer after the [hotspot test](#prepare-for-customer). A hold means stop and [review](#held-or-interrupted). A second press on a confirmed, unchanged unit retrieves the same card.
+3. Click **Download private setup card**. Match its ID to the chassis in private inventory and pack one printed copy. Complete the [shipment checklist](#before-any-shipment) and use the vendor shutdown procedure. The next boot can start setup. Intake never reboots the robot.
+
+**Command line** — From the extracted [portable kit](https://github.com/szwedk/viam-intake/releases/latest/download/RoboStore-Viam-Kit.zip), select only the matching command. Run it on the station, with the same OS login as the app. It prompts for the local station email and password and prints the private card path after verification.
+
+```sh
+python3 -I prepare_customer.py --model "G1 EDU"
+python3 -I prepare_customer.py --model "G1-D"
+```
+
+**Customer** — Before switching networks, sign in at [Viam](https://app.viam.com), create a machine and copy its **Machine cloud credentials** from the part status menu. On startup, join the hotspot using the QR code and open [viam.setup](http://viam.setup/) if needed. Choose Wi-Fi, enter the Wi-Fi password, paste the credentials into **Device Config** and tap **Save**. Check for **Live** in Viam. Keep the account password out of the portal. The QR contains only the robot’s Wi-Fi details.
 
 ### Offline hotspot installer
 
@@ -29,7 +48,7 @@ To enter a chassis serial or select a radio on a fresh EDU, use [guided G1 setup
 1. Choose the [Mac DMG or portable kit](README.md#optional-downloads). Check the matching release checksum as above, using the downloaded filename.
 2. Drag **RoboStore Intake** to Applications and launch it. The DMGs are ad hoc signed without Apple notarization. If blocked, follow your organization's review process or use the verified portable ZIP. For the portable kit, run `python3 app.py` from the extracted folder with Python 3.10+.
 3. Use the private page that opens to enter your name, station, work email and a unique local password of at least 12 characters. Under **SSH defaults**, optionally enter your approved username and the filename of your key in `~/.ssh`. Click your name to edit them later.
-4. Start at **Connected robots**. Choose a pairing method for an unclaimed computer.
+4. For the [Ethernet shortcut](#ethernet-shortcut), start at **Customer setup** and skip pairing. Otherwise start at **Connected robots** and choose a pairing method for an unclaimed computer.
    - **Connect by cable** for a [G1-D or G1 EDU](G1.md#connect-by-cable). Use direct wired Ethernet, saved SSH defaults and a verified public host key. Selecting the physical model pairs the PC2 and installs nothing.
    - **More options → Check a computer → Pair only** for an approved SSH host. Match the public key, board role and physical model. Leave the serial blank to use the generated unit ID.
 5. Match the PC2 ID in **Run intake check** to private inventory. For ongoing use, leave the station awake. Paired computers refresh every 15 seconds while the hub is visible. If the same computer appears over both links, expect one entry.

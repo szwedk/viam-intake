@@ -1,5 +1,6 @@
 """Ethernet-only acceptance test. The recovery entry point runs without the SSH session or zipapp."""
 import contextlib
+import html
 import http.client
 import ipaddress
 import json
@@ -102,13 +103,25 @@ def has_address(iface):
     return any(a['local'] == ADDRESS and a['prefixlen'] == 24 for link in links for a in link['addr_info'])
 
 
-def portal():
+def portal(expected):
     conn = http.client.HTTPConnection(ADDRESS, 80, timeout=2)
     try:
         conn.request('GET', '/', headers={'Host': 'viam.setup'})
         response = conn.getresponse()
         data = response.read(512 * 1024)
-        return response.status == 200 and b'Device Config' in data and b'RoboStore' in data
+        # Pinned Viam Agent's embedded form. Ethernet internet can hide the Wi-Fi fields.
+        # An already-linked machine omits Device Config and must never pass this test.
+        if response.status != 200 or not all(marker in data for marker in (
+                b'<title>Connect to your Wifi</title>', b'<h2>Smart Machine Setup</h2>',
+                b'<form method="post" action="/save">', b'<label for="viamconfig">Device Config</label>',
+                b'<textarea type="textarea" name="viamconfig" id="viamconfig" required',
+                b'type="submit" onclick="submitForm()">Save</button>', b'</form>')):
+            return False
+        for field in ('manufacturer', 'model'):
+            match = re.search(rb'<div id="' + field.encode() + rb'">([^<]+)</div>', data)
+            if not match or html.unescape(match[1].decode('ascii', 'replace')) != expected[field]:
+                return False
+        return True
     finally:
         conn.close()
 
@@ -131,7 +144,7 @@ def observe(record):
         listeners = [line.split()[3].rsplit(':', 1) for line in cmd('ss', '-H', '-lun').splitlines()]
         ports = {port for host, port in listeners if host.split('%')[0] in (ADDRESS, '0.0.0.0', '*')}
         with contextlib.suppress(OSError, http.client.HTTPException):
-            if {'53', '67'} <= ports and portal():
+            if {'53', '67'} <= ports and portal(expected):
                 return
     raise ValueError('No verified Viam access point, password, DHCP, DNS and setup page within test window')
 

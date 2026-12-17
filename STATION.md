@@ -1,8 +1,9 @@
-# Receiving station · 1.3.0
+# Receiving station · 1.4.0
 
 Use the local station when a supplier or your IT team has already authorized SSH access to each development computer. Choose a route before installing.
 
-- **One robot with a hotspot test** — [Qualify the computer](#qualify-the-computer), pair it in **Connected robots** and use [**Prepare for customer**](HANDOFF.md#prepare-for-customer) over direct Ethernet. [Connect by cable](G1.md#connect-by-cable) pairs a G1-D or G1 EDU. For other qualified computers choose **More options → Check a computer → Pair only**. Pairing installs nothing.
+- **Direct G1 setup** — [Qualify the computer](#qualify-the-computer) and set up [Ethernet and SSH trust](G1.md#connect-by-cable). Use **Prepare G1 EDU** or **Prepare G1-D** under **Customer setup**. The [station script](HANDOFF.md#ethernet-shortcut) runs the same checks. Neither route needs a prior pairing.
+- **Other qualified computers** — Pair in **Connected robots** using **More options → Check a computer → Pair only**. Then use [**Prepare for customer**](HANDOFF.md#prepare-for-customer) over direct Ethernet. Pairing installs nothing.
 - **Staging only** — Import approvals, use the command-line queue below, choose **Send standard set** or **Send to robot**, or run [Robot-Setup.zip](HANDOFF.md#offline-hotspot-installer) on PC2. These routes skip the automatic hotspot test. The hub preserves existing installs.
 
 The Ethernet workflow briefly uses PC2 Wi-Fi for the hotspot. PC2 starts a recovery timer, checks the local portal, stops the test agent and verifies Wi-Fi restoration. The station rechecks the unclaimed computer over Ethernet. After a pass, setup can start on the next boot. The station does not reboot the robot or request a Viam account.

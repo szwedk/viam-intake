@@ -165,4 +165,4 @@ jobs:
           fi
           gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "RoboStore Intake $tag" \
-            --notes "Robot-Setup.zip runs on an authorized H2 Plus or G1 EDU development PC2. G1-Setup.zip keeps the guided G1 EDU setup. The portable kit includes the dashboard. Choose arm64 for Apple silicon or x86_64 for Intel. Mac builds are ad hoc signed and have no Apple notarization. Verify the matching SHA-256 file before use."
+            --notes "Use Customer setup on a trusted Ethernet station to prepare an eligible G1 EDU or G1-D, test the native Viam hotspot and print a private card. The robot stays unclaimed. Legacy G1-D images require review. See HANDOFF.md for SSH access and first-boot requirements. The portable kit includes prepare_customer.py and the dashboard. Choose arm64 for Apple silicon or x86_64 for Intel. Mac builds are ad hoc signed without Apple notarization. Verify the matching SHA-256 file before use."

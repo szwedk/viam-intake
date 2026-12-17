@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent
 DIST = ROOT / 'dist'
 FILES = (
     'README.md', 'STATION.md', 'VALIDATION.md', 'G1.md', 'MCP.md', 'HANDOFF.md',
-    'station.py', 'mac_station.py', 'app.py', 'accounts.py', 'intake_mcp.py',
+    'station.py', 'mac_station.py', 'app.py', 'prepare_customer.py', 'accounts.py', 'intake_mcp.py',
     'devices.py', 'catalog.py', 'CATALOG.md', 'legacy_pc2.py', 'deliverables.py', 'claim_local.py',
     'Receive Robot.command', 'Receive on PC2.sh', 'first_boot.py',
     'Receive.sh', 'receive_auto.py', 'receive_g1.py',

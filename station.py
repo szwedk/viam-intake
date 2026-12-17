@@ -187,6 +187,17 @@ def trusted_cable_key(host):
                     and (e[0] == host or e[0].startswith("|1|")) and e[1] == "ssh-ed25519"}
             if len(pins) == 1:
                 return pins.pop()
+            if len(pins) > 1 and host == "192.168.123.164":
+                # Many approved PC2s share this cable address. Select only among
+                # existing pins. SSH independently enforces that exact key on every call.
+                cable_interface(host)
+                offered = subprocess.run(["/usr/bin/ssh-keyscan", "-T", "4", "-t", "ed25519", host],
+                                         text=True, capture_output=True, timeout=6)
+                rows = [s.split() for s in offered.stdout.splitlines() if s and not s.startswith("#")]
+                if offered.returncode == 0 and len(rows) == 1 and len(rows[0]) == 3 and rows[0][0] == host:
+                    key = canonical_key(" ".join(rows[0][1:]))
+                    if key in pins:
+                        return key
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     raise Rejected("No unique trusted PC2 host key. Verify the key locally or use the direct installer.")
@@ -361,9 +372,10 @@ def validated_card(job, body, ssid=None):
             or not isinstance(body, str) or not 0 < len(body) <= 131072):
         raise Rejected("invalid card or receipt, verify the robot locally")
     short = "".join(c for c in model if c.isalnum())[:10]
+    allowed = rf"(?:RoboStore-{short}-[0-9A-F]{{8}}|viam-setup-{short[:8].lower()}-[0-9a-f]{{12}})"
     values = re.findall(r"<dd>([^<]*)</dd>", body)
     if (len(values) != 2 or (ssid is not None and ssid != values[0])
-            or not re.fullmatch(r"RoboStore-" + short + r"-[0-9A-F]{8}", values[0])
+            or not re.fullmatch(allowed, values[0])
             or not re.fullmatch(r"[A-Za-z0-9]{18}", values[1])):
         raise Rejected("card does not match the robot or hotspot, verify the robot locally")
     regenerated = _card_renderer()(model, serial, *values)
@@ -425,12 +437,16 @@ def customer_reservation(root, job, *, staged):
     return path
 
 
-def confirmed_customer(root, job):
+def confirmed_customer_card(root, job):
     marker = root / "done" / (job["serial"] + ".customer")
     if not os.path.lexists(marker):
-        return False
-    _saved_handoff(root, job)
-    return True
+        return None
+    _, body = _saved_handoff(root, job)
+    return body if os.path.lexists(marker) else None
+
+
+def confirmed_customer(root, job):
+    return bool(confirmed_customer_card(root, job))
 
 
 def customer_job(root, path, job, bundle, online, before):
@@ -445,6 +461,7 @@ def customer_job(root, path, job, bundle, online, before):
     if (report.get("status") != "customer-ready" or report.get("hotspot_test") != "passed"
             or report.get("next_boot") != "armed" or report.get("unclaimed") is not True
             or report.get("agent") != VERSION or not isinstance(report.get("ssid"), str)
+            or not report["ssid"].startswith(intake.customer_ssid_prefix(job["model"]))
             or report.get("factory_wifi_guard") is not False or report.get("device_id") != job["device_id"]):
         raise Rejected("The installer did not confirm an unclaimed, tested hotspot for the next boot.")
     page = validated_card(job, report.get("card_html"), report["ssid"])

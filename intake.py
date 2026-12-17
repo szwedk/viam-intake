@@ -256,6 +256,8 @@ def validate(job, info):
     adapter = next((w for w in info['wifi'] if w['interface'] == job['interface']), None)
     require(adapter and adapter['ap'] and adapter['state'] in ('connected', 'disconnected'),
             'Select a managed, available, AP-capable Wi-Fi interface')
+    require('8852bu' not in str(adapter.get('driver', '')).lower(),
+            'This 8852bu radio cannot safely run the native hotspot. Existing networking is unchanged.')
     return adapter
 
 
@@ -283,23 +285,51 @@ def check_network():
     require(shutil.disk_usage('/opt').free > 512 * 1024**2, 'Less than 512 MiB free on /opt')
 
 
-def defaults(job):
-    short = ''.join(x for x in job['model'] if x.isalnum())[:10] or 'Robot'
-    alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+def _settings(job, ssid, password, *, customer):
+    manufacturer = 'AgiBot' if job['profile'].startswith('agibot-') else 'Unitree'
     return {
         'advanced_settings': {'disable_system_configuration': True},
         'system_configuration': {'forward_system_logs': 'disable'},
         'network_configuration': {
-            'manufacturer': 'RoboStore', 'model': job['model'],
-            'hotspot_interface': job['interface'], 'hotspot_prefix': 'RoboStore',
-            'hotspot_ssid': 'RoboStore-' + short + '-' + secrets.token_hex(4).upper(),
-            'hotspot_password': ''.join(secrets.choice(alphabet) for _ in range(18)),
+            'manufacturer': manufacturer if customer else 'RoboStore', 'model': job['model'],
+            'hotspot_interface': job['interface'], 'hotspot_prefix': 'viam-setup' if customer else 'RoboStore',
+            'hotspot_ssid': ssid, 'hotspot_password': password,
             'disable_captive_portal_redirect': False, 'disable_bt_provisioning': True,
             'disable_wifi_provisioning': False, 'bluetooth_trust_all': False,
             'turn_on_hotspot_if_wifi_has_no_internet': False,
             'offline_before_starting_hotspot_minutes': 2, 'device_reboot_after_offline_minutes': 0,
         }
     }
+
+
+def customer_ssid_prefix(model):
+    short = ''.join(x for x in model if x.isalnum())[:8].lower() or 'robot'
+    return f'viam-setup-{short}-'
+
+
+def defaults(job, *, customer=False):
+    if customer:
+        ssid = customer_ssid_prefix(job['model']) + secrets.token_hex(6)
+    else:
+        short = ''.join(x for x in job['model'] if x.isalnum())[:10] or 'Robot'
+        ssid = 'RoboStore-' + short + '-' + secrets.token_hex(4).upper()
+    alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+    password = ''.join(secrets.choice(alphabet) for _ in range(18))
+    return _settings(job, ssid, password, customer=customer)
+
+
+def verify_customer_defaults(job, receipt):
+    # A valid file hash alone does not guarantee the native, unclaimed Viam setup policy.
+    require(receipt['files'].get(str(DEFAULTS), {}).get('mode') == 0o600,
+            'Missing private Viam defaults in the customer receipt.')
+    data = DEFAULTS.read_bytes()
+    password = json.loads(data)['network_configuration']['hotspot_password']
+    ssid = receipt['ssid']
+    # Compare canonical bytes so duplicate JSON keys cannot hide a portal override.
+    require(isinstance(ssid, str) and re.fullmatch(customer_ssid_prefix(job['model']) + r'[0-9a-f]{12}', ssid)
+            and isinstance(password, str) and re.fullmatch(r'[A-Za-z0-9]{18}', password)
+            and data == packed(_settings(job, ssid, password, customer=True)),
+            'Existing setup differs from native Viam customer settings. Left untouched.')
 
 
 def dropin(interface, protected):
@@ -344,6 +374,8 @@ def verify(job, arch):
         require(not path.is_symlink() and path.stat().st_uid == 0 and
                 path.stat().st_mode & 0o777 == expected['mode'] and
                 digest(path.read_bytes()) == expected['sha256'], 'Staged file changed: ' + path.name)
+    if r.get('mode') == 'customer':
+        verify_customer_defaults(job, r)
     require(digest((VIAM / 'bin/viam-agent').read_bytes()) == SHA[arch], 'Installed agent changed')
     require(run('systemctl', 'is-enabled', 'viam-agent.service') == 'enabled', 'Agent is not enabled')
     require(prop('viam-agent.service', 'ActiveState') == 'inactive', 'Agent is no longer staged')
@@ -372,7 +404,7 @@ def stage(job, info, bundle, *, customer=False):
         require(re.fullmatch(r'[a-fA-F0-9-]{36}', current), 'Cannot identify current Wi-Fi connection')
         protected = digest(current.encode())
     data = binary(arch, bundle)
-    cfg = defaults(job)
+    cfg = defaults(job, customer=customer)
     net = cfg['network_configuration']
     page = card.render(job['model'], job['serial'], net['hotspot_ssid'], net['hotspot_password'])
     cache = VIAM / 'cache' / f'viam-agent-factory-{arch}'

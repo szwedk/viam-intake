@@ -56,11 +56,35 @@
   </section>
 
   <section id="home" hidden>
+    <section class="customerSetup" aria-labelledby="customerTitle">
+      <div class="setupHeading">
+        <div>
+          <div class="tag"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21v-4m6 4v-4M6 17h12V6h-3V3H9v3H6v11Zm3-8v3m3-3v3m3-3v3"/></svg>Direct Ethernet · PC2 only</div>
+          <h1 id="customerTitle">Customer setup</h1>
+          <p id="setupSummary">Install Viam and test its hotspot and captive portal. The customer links their own account on the next boot.</p>
+        </div>
+        <div id="prepareModels" role="group" aria-label="Match the model on the robot’s label" aria-describedby="setupSummary setupRequirements">
+          <button class="primary" data-prepare="G1 EDU" disabled>Prepare G1 EDU<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+          <button class="primary" data-prepare="G1-D" disabled>Prepare G1-D<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+        </div>
+      </div>
+      <p id="setupRequirements"><strong>Match the robot’s label.</strong> Park one robot and connect its approved PC2 directly by Ethernet. Never use a motion controller. Wi-Fi may pause briefly. Setup requires preconfigured SSH and a compatible image. Legacy G1-D images are held for review.</p>
+      <div id="prepareDefaults" hidden>
+        <p>Save the SSH username and key filename for this station. Verify the PC2 host key in <code>~/.ssh/known_hosts</code>.</p>
+        <button id="prepareProfile" class="secondary">Edit SSH defaults</button>
+      </div>
+      <div id="prepareProgress" role="status" hidden>
+        <progress aria-label="Customer setup in progress"></progress>
+        <span id="prepareStatus"></span>
+      </div>
+      <p id="prepareError" role="alert" class="error" hidden></p>
+      <div id="prepareResult" role="status" hidden></div>
+    </section>
     <section class="devices" aria-labelledby="devicesTitle">
       <div class="deviceHead robotHeader">
-        <h1 id="devicesTitle" class="deviceInfo">Connected robots</h1>
+        <h2 id="devicesTitle" class="deviceInfo">Connected robots</h2>
         <div class="confirmActions">
-          <button id="cableOpen" class="primary" aria-haspopup="dialog">
+          <button id="cableOpen" class="secondary" aria-haspopup="dialog" title="Pair only. This installs nothing.">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21v-4m6 4v-4M6 17h12V6h-3V3H9v3H6v11Zm3-8v3m3-3v3m3-3v3"/></svg>
             Connect by cable
           </button>
@@ -75,7 +99,7 @@
       <p id="deviceActionError" role="alert" class="error" hidden></p>
       <p id="deviceError" role="alert" class="error" hidden></p>
       <div id="deviceList"></div>
-      <p id="deviceEmpty" hidden><strong>Preparing a customer robot?</strong> Park the robot and connect its development computer by Ethernet. For a new G1-D or G1 EDU, choose <b>Connect by cable</b> to pair it. Paired computers appear here automatically.</p>
+      <p id="deviceEmpty" hidden><strong>No paired robots detected.</strong> Choose <b>Connect by cable</b> to pair without installing software. Customer setup works without pairing first.</p>
       <p class="note" id="deviceNote" hidden></p>
     </section>
     <section class="queue" aria-labelledby="queueTitle">

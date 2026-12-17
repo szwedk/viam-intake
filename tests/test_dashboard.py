@@ -222,10 +222,94 @@ class DashboardTests(unittest.TestCase):
         self.customer_before = info
         self.customer_after = dict(info, has_viam=True, agent_version=release.VERSION, staged_hotspot=True,
                                    agent_enabled=True, customer_ready=True, customer_staged=True)
+        ssid = "viam-setup-g1edu-abcdef012345"
         self.customer_report = dict(status="customer-ready", hotspot_test="passed", next_boot="armed",
-                                    unclaimed=True, agent=release.VERSION, ssid=SSID, factory_wifi_guard=False,
+                                    unclaimed=True, agent=release.VERSION, ssid=ssid, factory_wifi_guard=False,
                                     device_id=job["device_id"],
-                                    card_html=card.render(job["model"], job["serial"], SSID, SECRET))
+                                    card_html=card.render(job["model"], job["serial"], ssid, SECRET))
+
+    def prepare_fixture(self, paired=False):
+        self.customer_fixture()
+        profile = self.request("/api/me", {})["profile"]
+        self.request("/api/profile", dict(profile, key=self.key.name, user=FORM["user"]))
+        self.pin = self.enable(patch.object(station, "trusted_cable_key", return_value=PIN))
+        if not paired:
+            device = self.customer_job["device_id"]
+            (self.root / "paired" / (device + ".json")).unlink()
+            self.customer_job.update(serial="ID-" + device.upper())
+            self.customer_report.update(card_html=card.render("G1 EDU", self.customer_job["serial"],
+                                                             self.customer_report["ssid"], SECRET))
+        return "/api/prepare-customer", {"model": "G1 EDU"}
+
+    def test_one_action_over_ethernet_reuses_verified_handoff(self):
+        path, fields = self.prepare_fixture()
+        self.remote.side_effect = [self.customer_before, self.customer_report, self.customer_after,
+                                   self.customer_after]
+        result = self.request(path, fields)
+        self.assertEqual((result["status"], result["next_boot"], result["hotspot_test"], result["unclaimed"]),
+                         ("customer-ready", "armed", "passed", True))
+        self.assertEqual(result["serial"], self.customer_job["serial"])
+        self.assertNotIn(self.customer_report["ssid"], json.dumps(result))
+        self.assertEqual(self.request(path, fields), result)
+        probe = {"probe": True, "wired": True}
+        calls = self.remote.call_args_list
+        self.assertEqual([c.kwargs for c in calls], [probe, {"customer": True}, probe, probe])
+        self.assertTrue(all(c.args[0]["host"] == receive_g1.PC2_ADDRESS and c.args[0]["host_key"] == PIN
+                            for c in calls))
+        self.assertEqual(calls[1].args, (self.customer_job, self.console.offline))
+        for subdir in ("inbox", "held", "paired"):
+            self.assertFalse(list((self.root / subdir).glob("*.json")))
+        self.assertEqual(self.request("/api/card", dict(serial=result["serial"]), private_card=True)["html"],
+                         self.customer_report["card_html"])
+
+    def test_one_action_reuses_pairing_and_refuses_model_change(self):
+        path, fields = self.prepare_fixture(paired=True)
+        self.remote.side_effect = [self.customer_before, self.customer_before, self.customer_report, self.customer_after]
+        self.request(path, {"model": "G1-D"}, status=409)
+        self.assertEqual(self.request(path, fields)["serial"], self.customer_job["serial"])
+
+    def test_one_action_requires_valid_label_profile_and_trust(self):
+        path = "/api/prepare-customer"
+        fields = {"model": "G1-D"}
+        self.request(path, fields, headers={"X-Intake-Session": "incorrect"}, status=403)
+        self.request(path, fields, status=409)
+        self.prepare_fixture()
+        for invalid in ({}, dict(fields, host="pc1"), dict(fields, force=True), {"model":"G1"}):
+            self.request(path, invalid, status=409)
+        with self.console.delivery:
+            self.request(path, fields, status=409)
+        self.pin.assert_not_called()
+        self.pin.side_effect = station.Rejected("Unverified PC2 key")
+        self.request(path, fields, status=409)
+        self.remote.assert_not_called()
+
+    def test_one_action_stops_before_install_on_unsafe_target(self):
+        path, fields = self.prepare_fixture()
+        for change in (dict(configured=True), dict(configured=None), dict(identity_source="other"),
+                       dict(hostname="motion-pc1"), dict(hostname="g1-d-pc2"), dict(pc2_ethernet=False),
+                       dict(has_viam=True), dict(server_process=True), dict(hotspot_port_busy=True),
+                       dict(nm_version="1.22.10"), dict(wifi=INFO["wifi"]),
+                       dict(wifi=[dict(INFO["wifi"][0], driver="rtl8852bu")])):
+            with self.subTest(change=change):
+                self.remote.return_value = dict(self.customer_before, **change)
+                self.request(path, fields, status=409)
+        self.remote.side_effect = station.Offline()
+        self.request(path, fields, status=409)
+        self.assertTrue(all(c.kwargs == {"probe":True, "wired":True} for c in self.remote.call_args_list))
+        self.assertEqual(app.job_labels(self.root), [])
+
+    def test_one_action_does_not_accept_older_portal_or_a_different_board(self):
+        path, fields = self.prepare_fixture()
+        old = dict(self.customer_report, ssid=SSID,
+                   card_html=card.render(fields["model"], self.customer_job["serial"], SSID, SECRET))
+        self.remote.side_effect = [self.customer_before, old]
+        self.request(path, fields, status=409)
+        self.remote.side_effect = [self.customer_after, self.customer_report,
+                                   dict(self.customer_after, device_id="ff1234567890")]
+        self.request(path, fields, status=409)
+        self.assertEqual(self.remote.call_count, 5)
+        self.assertFalse(list((self.root/"done").iterdir()))
+        self.assertFalse(list((self.root/"cards").iterdir()))
 
     def test_customer_handoff_uses_pinned_wired_session_and_private_card(self):
         self.customer_fixture()

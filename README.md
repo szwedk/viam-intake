@@ -1,10 +1,22 @@
-# RoboStore Intake hub · 1.3.0
+# RoboStore Intake hub · 1.4.0
 
 [Download for Apple silicon](https://github.com/szwedk/viam-intake/releases/latest/download/RoboStore-Intake-macOS-arm64.dmg) · [Intel Mac](https://github.com/szwedk/viam-intake/releases/latest/download/RoboStore-Intake-macOS-x86_64.dmg) · [Open the running hub](http://127.0.0.1:8731/)
 
-Prepare a development computer for a buyer who will use their own Viam account. **Pairing saves a verified computer on this station. Installing software and claiming a machine are separate steps.** Keep customer credentials out of the hub.
+Install Viam Agent over Ethernet, test Viam’s own hotspot and setup page, and leave the computer unclaimed. Customers use their own Viam accounts. Keep customer credentials out of the hub.
+
+## One click on a G1
+
+1. [Set up the station](HANDOFF.md#ethernet-shortcut) with authorized SSH access. Connect one parked, eligible G1 EDU or G1-D development PC2 directly to Ethernet.
+2. Under **Customer setup**, click **Prepare G1 EDU** or **Prepare G1-D** to match the physical label. The app transfers the verified installer from the Mac. PC2 needs no shop Wi-Fi. Keep Ethernet connected while the test temporarily takes over Wi-Fi.
+3. Look for **Ready for customer setup** and **Tested**. Download the private QR card, match the ID to the box and [complete the shipment checks](HANDOFF.md#before-any-shipment). Power down per the manufacturer’s instructions.
+
+The shortcut skips pairing and queue entry. For the same action from a terminal, use the [portable script](HANDOFF.md#ethernet-shortcut). The original G1-D pilot image cannot run this native flow. See [compatibility](G1.md#pc2-requirements).
+
+**First customer startup** — While online, [create a machine in Viam and copy its cloud credentials](#customer-setup). Scan the card to join the robot, enter Wi-Fi, paste the credentials in **Device Config** and tap **Save**. Restoring Wi-Fi on an already claimed robot skips the initial claim.
 
 ## Receive one robot
+
+Use this alternate route for other approved development computers or when you want to pair first.
 
 1. Park the robot and verify the physical model and authorized development computer. [Set up a station](HANDOFF.md#set-up-a-station-once) and sign in locally.
 2. In **Connected robots**, choose [Connect by cable](G1.md#connect-by-cable) for a G1-D or G1 EDU. Selecting the model only pairs the computer. For an approved SSH host on Wi-Fi or Ethernet, use **More options → Check a computer → Pair only**. A paired PC appears once even when both links work.

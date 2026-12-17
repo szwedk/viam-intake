@@ -4,11 +4,12 @@ const show = (id, visible = true) => { byId(id).hidden = !visible; };
 const put = (id, value) => { byId(id).textContent = value; };
 const errorAt = (id, message = '') => { put(id, message); show(id, !!message); };
 const auth = byId('authForm'), ssh = byId('sshForm'), approve = byId('approveForm');
+const prepareButtons = [...byId('prepareModels').querySelectorAll('button')];
 const field = (form, name) => form.elements.namedItem(name);
 const values = form => Object.fromEntries(new FormData(form));
 let mode, profile, check, polling, busy = false, requestId = 0;
 let pendingImport = null, queuedRefresh = false, returnToCable = false, pairedDevice = '';
-let deviceTimer, deviceRequest = null, lastDevices = '', devicesChanged = false;
+let deviceTimer, deviceRequest = null, scanRequest = null, lastDevices = '', devicesChanged = false;
 let token = sessionStorage.getItem('intake') || '';
 let bootstrap = location.hash.slice(1) || sessionStorage.getItem('setup') || '';
 history.replaceState(null, '', location.pathname);
@@ -81,6 +82,9 @@ function authView(next) {
 
 function dashboard(user) {
   profile = user;
+  clearPreparation();
+  show('prepareDefaults', !(profile.user && profile.key));
+  updatePrepareButtons();
   auth.reset(); show('auth', false); show('loading', false);
   for (const id of ['home','profileOpen','logout','quit']) show(id);
   put('stationName', profile.station);
@@ -140,7 +144,7 @@ function node(tag, title) {
 function stopDevices() {
   clearInterval(deviceTimer);
   if (deviceRequest) deviceRequest.abort();
-  deviceRequest = null;
+  deviceRequest = scanRequest = null;
   devicesChanged = false;
   lastDevices = '';
   softwareState.clear();
@@ -148,16 +152,88 @@ function stopDevices() {
   put('deviceScan', '');
   show('deviceEmpty', false);
   for (const id of ['deviceError','deviceActionError','deviceNote','deviceNotice']) errorAt(id);
+  clearPreparation();
+  preparing();
   setDeviceBusy(false);
+  for (const button of prepareButtons) button.disabled = true;
 }
 const softwareState = new Map();
 function setDeviceBusy(pending) {
+  updatePrepareButtons();
   byId('refreshDevices').disabled = pending;
   byId('deviceList').setAttribute('aria-busy', String(pending));
   for (const button of byId('deviceList').querySelectorAll('button')) {
     button.disabled = pending || button.dataset.locked === 'true';
   }
 }
+
+function updatePrepareButtons() {
+  const locked = !token || !profile?.user || !profile.key || deviceRequest !== scanRequest || byId('cableOpen').disabled;
+  for (const button of prepareButtons) button.disabled = locked;
+}
+function clearPreparation() {
+  errorAt('prepareError');
+  byId('prepareResult').replaceChildren();
+  show('prepareResult', false);
+}
+function preparing(model = '') {
+  const pending = !!model;
+  for (const id of ['cableOpen','profileOpen','quit']) byId(id).disabled = pending;
+  byId('moreOptions').inert = pending;
+  byId('prepareModels').setAttribute('aria-busy', String(pending));
+  put('prepareStatus', pending ? 'Preparing ' + model + ' · Keep Ethernet connected through the Viam installation and hotspot test.' : '');
+  show('prepareProgress', pending);
+}
+byId('prepareProfile').onclick = () => {
+  authView('profile');
+  field(auth, profile.user ? 'key' : 'user').focus();
+};
+for (const button of prepareButtons) button.onclick = async () => {
+  if (!token || deviceRequest !== scanRequest || button.disabled || byId('home').hidden) return;
+  // Only a read-only discovery request may be interrupted. The installer verifies PC2 afresh.
+  if (scanRequest) scanRequest.abort();
+  scanRequest = null;
+  const session = token, model = button.dataset.prepare;
+  const request = deviceRequest = new AbortController();
+  clearPreparation();
+  preparing(model);
+  setDeviceBusy(true);
+  put('deviceScan', 'Discovery paused during customer setup.');
+  errorAt('deviceActionError'); errorAt('deviceNotice');
+  try {
+    const result = await api('prepare-customer', {model}, request.signal);
+    if (session !== token || request !== deviceRequest) return;
+    if (result?.status !== 'customer-ready') throw new Error(result?.message || 'Check the PC2 and Ethernet connection.');
+    if (result.model !== model || result.unclaimed !== true || result.hotspot_test !== 'passed' ||
+        result.next_boot !== 'armed' || typeof result.id !== 'string' || !/^[a-f0-9]{12}$/i.test(result.id) ||
+        typeof result.serial !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$/.test(result.serial)) {
+      throw new Error('The station could not verify this handoff. Check the robot before shipping.');
+    }
+    const detail = node('div',''), title = node('strong', model + ' · ' + result.serial + ' · Ready for customer setup');
+    title.prepend(icon('check'));
+    detail.append(title, node('p','Hotspot test passed. Viam is unclaimed and starts setup on the next boot.'),
+                  node('p','Private setup card saved on this station. Match it to the robot before packing.'));
+    const card = node('button','Download private setup card');
+    card.className = 'secondary';
+    card.prepend(icon('guide'));
+    card.onclick = () => {
+      if (session === token && card.isConnected) downloadCard(result.serial, card);
+    };
+    byId('prepareResult').replaceChildren(detail,card);
+    show('prepareResult');
+  } catch (err) {
+    if (session === token && request === deviceRequest) errorAt('prepareError', model + ' · Setup held. ' + err.message);
+  } finally {
+    if (request === deviceRequest) {
+      deviceRequest = null;
+      preparing();
+      setDeviceBusy(false);
+      lastDevices = '';
+      refreshDevices();
+      refresh();
+    }
+  }
+};
 
 function icon(kind) {
   const paths = {
@@ -253,6 +329,7 @@ function customerHandoff(device, state) {
     action.onclick = async () => {
       if (!token || deviceRequest || !action.isConnected || action.disabled || softwareState.get(device.id) !== state) return;
       const request = deviceRequest = new AbortController();
+      clearPreparation();
       setDeviceBusy(true);
       errorAt('deviceNotice'); errorAt('deviceActionError');
       title.textContent = 'Customer handoff in progress';
@@ -402,6 +479,7 @@ function softwarePanel(device, card) {
     if (!token || deviceRequest || !nodes.length || !trigger.isConnected || trigger.disabled ||
         softwareState.get(device.id) !== state) return;
     const request = deviceRequest = new AbortController();
+    clearPreparation();
     const label = trigger.textContent;
     state.automatic = trigger === prepare;
     setDeviceBusy(true);
@@ -487,7 +565,7 @@ function deviceCard(device) {
 }
 async function refreshDevices() {
   if (!token || byId('home').hidden || document.hidden || deviceRequest) return;
-  const request = deviceRequest = new AbortController();
+  const request = deviceRequest = scanRequest = new AbortController();
   setDeviceBusy(true);
   devicesChanged = false;
   put('deviceScan', 'Checking Ethernet and Wi-Fi…');
@@ -513,8 +591,7 @@ async function refreshDevices() {
       }
     }
     show('deviceEmpty', result.devices.length === 0);
-    byId('cableOpen').className = result.devices.length ? 'secondary' : 'primary';
-    errorAt('deviceNote', result.note || '');
+    errorAt('deviceNote', result.devices.length ? result.note || '' : '');
     errorAt('deviceError');
     put('deviceScan', 'Ethernet and Wi-Fi · Checks every 15 seconds');
   } catch (err) {
@@ -528,7 +605,7 @@ async function refreshDevices() {
     errorAt('deviceError', err.message);
   } finally {
     if (request === deviceRequest) {
-      deviceRequest = null;
+      deviceRequest = scanRequest = null;
       setDeviceBusy(false);
       if (devicesChanged) refreshDevices();
     }
@@ -562,17 +639,27 @@ async function runDeviceAction(device, action) {
 }
 byId('refreshDevices').onclick = refreshDevices;
 
-async function downloadCard(serial) {
+async function downloadCard(serial, trigger) {
   const session = token;
+  if (trigger) {
+    if (trigger.disabled) return;
+    trigger.disabled = true;
+    errorAt('prepareError');
+  }
   try {
     const result = await api('card', {serial});
-    if (session !== token) return;
+    if (session !== token || (trigger && !trigger.isConnected)) return;
+    if (typeof result.html !== 'string' || !result.html.trim()) throw new Error('Setup card unavailable. Check the handoff record.');
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([result.html], {type:'text/html;charset=utf-8'}));
     link.download = serial + '-private-setup.html';
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 15000);
-  } catch (err) { errorAt('queueError', err.message); }
+  } catch (err) {
+    if (session === token && (!trigger || trigger.isConnected)) errorAt(trigger ? 'prepareError' : 'queueError', err.message);
+  } finally {
+    if (trigger) trigger.disabled = false;
+  }
 }
 function setWatcher(state, label, detail = '') {
   byId('queueState').dataset.state = state;
@@ -672,6 +759,8 @@ for (const button of cableButtons) button.onclick = async () => {
   errorAt('cableError'); errorAt('deviceActionError'); errorAt('deviceNotice');
   for (const control of cableButtons) control.disabled = true;
   byId('cableOpen').disabled = true;
+  clearPreparation();
+  updatePrepareButtons();
   put('cableProgress', 'Pairing the ' + model + ' over Ethernet…'); show('cableProgress');
   try {
     const {message, id} = await api('cable', {model, pair:true});
@@ -687,6 +776,7 @@ for (const button of cableButtons) button.onclick = async () => {
   } finally {
     show('cableProgress', false);
     byId('cableOpen').disabled = false;
+    updatePrepareButtons();
     for (const control of cableButtons) control.disabled = false;
   }
 };

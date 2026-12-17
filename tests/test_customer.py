@@ -162,10 +162,26 @@ class CustomerTests(unittest.TestCase):
     def test_provisioning_must_serve_the_real_setup_form(self):
         mock = self.patch('customer.http.client.HTTPConnection')
         page = mock.return_value.getresponse.return_value
-        for code, body, success in [(200, b'Unitree', False), (503, b'RoboStore Device Config', False),
-                                    (200, b'RoboStore Device Config', True)]:
-            page.status, page.read.return_value = code, body
-            self.assertIs(qa.portal(), success)
+        identity = dict(manufacturer='Unitree', model='H2+')
+        # The pinned template can include arbitrary nearby SSIDs, or no networks at all.
+        form = b'''<title>Connect to your Wifi</title><h2>Smart Machine Setup</h2>
+            <div id="manufacturer">Unitree</div><div id="model">H2&#43;</div>
+            <form method="post" action="/save">
+            <label for="viamconfig">Device Config</label>
+            <textarea type="textarea" name="viamconfig" id="viamconfig" required></textarea>
+            <button id="submit" class="btn btn-submit" type="submit" onclick="submitForm()">Save</button></form>'''
+        wifi = b'<select name="ssid"><option>RoboStore</option></select><input name="password">'
+        for code, body, success in [(200, form, True), (200, form.replace(b'<label', wifi + b'<label'), True),
+                                    (200, b'RoboStore Device Config', False), (503, form, False),
+                                    (200, form.replace(b'Unitree', b'RoboStore'), False),
+                                    (200, form.replace(b'H2&#43;', b'G1 EDU'), False),
+                                    (200, form.replace(b'/save', b'/rejoin'), False),
+                                    (200, form.replace(b'name="viamconfig"', b''), False)]:
+            with self.subTest(code=code, body=body):
+                page.status, page.read.return_value = code, body
+                self.assertIs(qa.portal(identity), success)
+        page.read.return_value = form.replace(b'Unitree', b'AgiBot')
+        self.assertTrue(qa.portal(dict(identity, manufacturer='AgiBot')))
         mock.return_value.request.assert_called_with('GET', '/', headers={'Host': 'viam.setup'})
 
     def test_modes_are_not_interchangeable(self):

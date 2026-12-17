@@ -1,3 +1,5 @@
+import hashlib
+import re
 import unittest
 from html.parser import HTMLParser
 
@@ -22,6 +24,38 @@ class Document(HTMLParser):
 
 
 class SetupCardTests(unittest.TestCase):
+    def test_previously_issued_card_matches_receipt_byte_for_byte(self):
+        # Captured with the pinned Segno version before introducing the Viam card.
+        page = render("H2 Plus", "H2A123", "RoboStore-H2Plus-ABCDEF01", "ExampleOnly123456")
+        self.assertEqual(hashlib.sha256(page.encode()).hexdigest(),
+                         "f80221071390b3620c3b8cd8a7d4e6713bbf4b5eb38e0069df71cb6fcd7c8b46")
+
+    def test_viam_card_guides_the_first_claim_and_qr_only_joins_the_hotspot(self):
+        ssid = "viam-setup-h2plus-abcdef012345"
+        password = "A" * 18
+        page = render("H2 Plus", "H2A123", ssid, password)
+        self.assertNotIn("RoboStore", "".join(Document(page).text))
+        self.assertNotIn("Sample only", page)
+        self.assertIn("Never enter your Viam account password in Device Config", page)
+        steps = [page.index(label) for label in (
+            "app.viam.com", "create your own account", "Add machine", "Machine cloud credentials",
+            "Join the robot", "Scan to join", "Smart Machine Setup", "http://viam.setup/",
+            "http://10.42.0.1/", "home Wi-Fi", "Device Config", "Save", "Live"
+        )]
+        self.assertEqual(steps, sorted(steps))
+        self.assertEqual(re.findall(r"<dd>([^<]*)</dd>", page), [ssid, password])
+        expected = segno.make_qr(f"WIFI:T:WPA;S:{ssid};P:{password};;", error="q", encoding="utf-8")
+        self.assertIn(expected.svg_inline(omitsize=True, border=4, svgclass=None), page)
+        self.assert_offline_printable(page)
+
+    def test_viam_sample_escapes_device_labels(self):
+        model = '<img src="untrusted">'
+        page = render(model, "A&B", "viam-setup-demo", "sample-only", sample=True)
+        self.assertIn("Sample only", page)
+        self.assertIn(model, Document(page).text)
+        self.assertIn("A&amp;B", page)
+        self.assert_offline_printable(page)
+
     def test_offline_qr_matches_manual_details_and_escapes_special_characters(self):
         ssid, password = 'Robot;A:B', 'f"n&<;a\\b>'
         page = render("Unitree H2 Plus", "SAMPLE-123", ssid, password)
@@ -41,6 +75,9 @@ class SetupCardTests(unittest.TestCase):
             "http://viam.setup/", "Device Config", "Save", "Live", "Keep this card private"
         )]
         self.assertEqual(positions, sorted(positions))
+        self.assert_offline_printable(page)
+
+    def assert_offline_printable(self, page):
         doc = Document(page)
         self.assertEqual(sum(tag == "svg" for tag, _ in doc.tags), 1)
         for tag, attrs in doc.tags:

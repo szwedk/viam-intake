@@ -27,7 +27,7 @@ WEB = BASE / 'web'
 OFFLINE = BASE / 'dist' / receive_g1.BUNDLE
 ONLINE = BASE / 'dist/RoboStore-Viam.pyz'
 PORT = 8731
-VERSION = '1.3.0'
+VERSION = '1.4.0'
 MIME = {'.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
         '.woff2': 'font/woff2', '.css': 'text/css', '.html': 'text/html',
         '.js': 'application/javascript', '.txt': 'text/plain'}
@@ -269,16 +269,11 @@ class Console:
                 raise station.Rejected(prefix + reason) from None
 
     def cable(self, fields, token):
+        import prepare_customer
         pair = set(fields) == {'model', 'pair'} and fields['pair'] is True
         if (not pair and set(fields) != {'model'}) or fields['model'] not in ('G1 EDU', 'G1-D'):
             raise station.Rejected('Select the physical G1-D or G1 EDU label.')
-        defaults = self.accounts.profile(token)['profile']
-        if not defaults.get('key') or not defaults.get('user'):
-            raise station.Rejected('Save your SSH username and key filename in your operator profile first.')
-        host = receive_g1.PC2_ADDRESS
-        pin = station.trusted_cable_key(host)
-        target = station.validate(dict(host=host, user=defaults['user'], host_key=pin,
-                                  identity=str(Path.home()/'.ssh'/defaults['key'])), probe=True)
+        target = prepare_customer.cable_target(self, token)
         info = station.run_remote(target, self.online, probe=True)
         radios = pairing_radios(info) if pair else receive_g1.eligible(info)
         if ((not pair and info.get('has_viam') is not False) or len(radios) != 1
@@ -462,6 +457,9 @@ class Handler(BaseHTTPRequestHandler):
                 result = dict(jobs=job_labels(c.root), busy=c.active, fault=c.fault, watching=watching)
             elif self.path == '/api/import':
                 result = c.import_jobs(fields, token)
+            elif self.path == '/api/prepare-customer':
+                import prepare_customer
+                result = prepare_customer.prepare(c, fields, token)
             elif self.path == '/api/cable':
                 result = c.cable(fields, token)
             elif self.path == '/api/devices':
@@ -603,7 +601,8 @@ def main():
     if args.self_test:
         import intake
         import card
-        assert intake.validate and card.render and (WEB/'index.html').read_bytes()
+        import prepare_customer
+        assert intake.validate and card.render and prepare_customer.prepare and (WEB/'index.html').read_bytes()
         checked(ONLINE)
         offline = checked(OFFLINE)
         with zipfile.ZipFile(io.BytesIO(auto_kit(offline))) as z:

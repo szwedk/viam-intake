@@ -1,6 +1,16 @@
-# Viam intake validation · 1.3.0
+# Viam intake validation · 1.4.0
 
-## Customer handoff · December 17, 2026
+## Ethernet shortcut · December 17, 2026
+
+| Test | Result |
+|---|---|
+| Isolated ARM64 Ubuntu VM with NetworkManager 1.46.0 | The offline receiver installed Viam Agent 1.3.1 over pinned SSH and checked the native portal. All 120 wired probes succeeded. The station card matched the private file on the VM. The regular service was inactive, enabled and unclaimed. |
+| New boot of the same VM | The agent started automatically with zero restarts. A separate virtual Wi-Fi client timed out on its first association and connected on retry using the card. WPA2, DHCP, DNS and HTTP worked. The page at `viam.setup` returned 200 with Smart Machine Setup, Device Config, Network and Password. The provisioning port and pinned SSH remained available. |
+| Local browser test with simulated PC2 responses | Both buttons, private card download, missing SSH settings, existing ownership and legacy image holds passed in Chrome at desktop and mobile widths. Automated tests cover changed hardware, old cards, interrupted transfers and repeat clicks. |
+
+These tests used virtual radios and no Viam account. They leave physical customer Wi-Fi submission, first claim and **Live** on a new robot for a dedicated pilot. The internal G1-D was already linked when its separate Wi-Fi recovery test succeeded. It is outside the native customer installer’s supported images.
+
+## Earlier customer handoff · December 17, 2026
 
 The new **Prepare for customer** action uses a separate installation mode. A staged USB or queue install has no acceptance result. No organization, cloud credentials or customer Wi-Fi password were used in these tests.
 

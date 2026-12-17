@@ -120,6 +120,17 @@ class IntakeTests(unittest.TestCase):
                 intake.validate({**JOB, "profile": "agibot-dev", "model": model}, info)
             intake.validate({**JOB, "profile": "agibot-companion", "model": model}, info)
 
+    def test_unsafe_radio_blocked_before_staging_in_both_hotspot_modes(self):
+        with patch("intake.binary") as download:
+            for driver in ("rtl8852bu", "8852BU", "rtl8852BU-vendor"):
+                info = dict(INFO, wifi=[dict(INFO["wifi"][0], driver=driver)])
+                # Agent-only setup does not use this radio.
+                intake.validate_hardware(JOB, info)
+                for customer in (False, True):
+                    with self.subTest(driver=driver, customer=customer), self.assertRaisesRegex(ValueError, "8852bu"):
+                        intake.stage(JOB, info, None, customer=customer)
+            download.assert_not_called()
+
     def test_companion_cannot_substitute_for_an_identifiable_pc2(self):
         for profile in ('unitree-companion', 'agibot-companion'):
             for info in (INFO, {**INFO, 'hostname':'ubuntu', 'pc2_ethernet':True}):
@@ -141,6 +152,59 @@ class IntakeTests(unittest.TestCase):
             self.assertGreaterEqual(len(net["hotspot_password"]), 16)
         self.assertEqual(len({v["hotspot_password"] for v in networks}), 50)
         self.assertEqual(len({v["hotspot_ssid"] for v in networks}), 50)
+
+    def test_customer_uses_unclaimed_native_viam_with_a_unique_private_hotspot(self):
+        names, passwords = set(), set()
+        for profile in intake.PROFILES:
+            for model in ("H2 Plus", "G1 EDU", "G1-D", "A" * 40):
+                job = dict(JOB, profile=profile, model=model)
+                cfg = intake.defaults(job, customer=True)
+                net = cfg["network_configuration"]
+                self.assertEqual(net["manufacturer"], "AgiBot" if profile.startswith("agibot-") else "Unitree")
+                self.assertEqual(net["model"], model)
+                self.assertEqual(net["hotspot_prefix"], "viam-setup")
+                self.assertRegex(net["hotspot_ssid"], r"^viam-setup-[a-z0-9]{1,8}-[a-f0-9]{12}$")
+                self.assertLessEqual(len(net["hotspot_ssid"].encode()), 32)
+                self.assertRegex(net["hotspot_password"], r"^[A-Za-z0-9]{18}$")
+                self.assertFalse(net["disable_captive_portal_redirect"])
+                self.assertFalse(net["disable_wifi_provisioning"])
+                self.assertTrue(net["disable_bt_provisioning"])
+                self.assertNotIn("cloud", cfg)
+                self.assertNotIn("additional_networks", cfg)
+                self.assertNotIn("portal_templates_dir", net)
+                self.assertNotIn("fragment_id", net)
+                self.assertNotIn("RoboStore", json.dumps(cfg))
+                self.assertNotIn(job["device_id"], net["hotspot_ssid"])
+                self.assertNotIn(net["hotspot_ssid"], names)
+                self.assertNotIn(net["hotspot_password"], passwords)
+                names.add(net["hotspot_ssid"])
+                passwords.add(net["hotspot_password"])
+        self.assertRegex(intake.defaults(JOB)["network_configuration"]["hotspot_ssid"],
+                         r"^RoboStore-H2Plus-[A-F0-9]{8}$")
+
+    def test_customer_recheck_protects_prior_installations_and_rejects_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(intake, "DEFAULTS", Path(tmp) / "defaults"):
+            cfg = intake.defaults(JOB, customer=True)
+            net = cfg["network_configuration"]
+            receipt = dict(ssid=net["hotspot_ssid"], files={str(intake.DEFAULTS): dict(mode=0o600)})
+            intake.DEFAULTS.write_bytes(intake.packed(cfg))
+            intake.verify_customer_defaults(JOB, receipt)
+            for value in (intake.defaults(JOB), dict(cfg, cloud={}),
+                          dict(cfg, network_configuration=dict(net, portal_templates_dir="/tmp/custom")),
+                          dict(cfg, network_configuration=dict(net, disable_bt_provisioning=False))):
+                before = intake.packed(value)
+                intake.DEFAULTS.write_bytes(before)
+                with self.assertRaisesRegex(ValueError, "Left untouched"):
+                    intake.verify_customer_defaults(JOB, receipt)
+                self.assertEqual(intake.DEFAULTS.read_bytes(), before)
+            duplicate = b'{"network_configuration":{"portal_templates_dir":"/tmp/custom"},' + intake.packed(cfg)[1:]
+            self.assertEqual(json.loads(duplicate), cfg)
+            intake.DEFAULTS.write_bytes(duplicate)
+            with self.assertRaisesRegex(ValueError, "Left untouched"):
+                intake.verify_customer_defaults(JOB, receipt)
+            intake.DEFAULTS.write_bytes(intake.packed(cfg))
+            with self.assertRaisesRegex(ValueError, "private"):
+                intake.verify_customer_defaults(JOB, dict(receipt, files={}))
 
     def test_bad_download_stops_before_install(self):
         with self.assertRaisesRegex(ValueError, "SHA-256"):

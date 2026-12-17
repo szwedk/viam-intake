@@ -67,11 +67,13 @@ def main():
                 subprocess.run(["sh", "-n", usb / "Receive.sh"], check=True)
                 subprocess.run([sys.executable, "-I", "-S", "-B", usb / "receive_auto.py", "--help"],
                                stdout=subprocess.DEVNULL, cwd=work, check=True, timeout=15)
-        for path in ("app.py", "accounts.py", "intake_mcp.py", "station.py",
+        for path in ("app.py", "prepare_customer.py", "accounts.py", "intake_mcp.py", "station.py",
                      "web/index.html", "web/style.css", "web/app.js"):
             if (kit / path).read_bytes() != (DIST.parent / path).read_bytes():
                 raise SystemExit(f"Stale portable app resource: {path}")
         # Ignore Python environment variables and installed pip packages. Use the kit alone.
+        subprocess.run([sys.executable, "-I", "-S", "-B", kit / "prepare_customer.py", "--help"],
+                       cwd=work, check=True, stdout=subprocess.DEVNULL, timeout=15)
         subprocess.run([sys.executable, "-E", "-S", "-B", kit / "app.py", "--self-test"],
                        cwd=work, check=True, timeout=60)
     print("Both payloads, checksums, portable app, G1 setup and universal robot setup verified.")

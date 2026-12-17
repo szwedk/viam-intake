@@ -66,11 +66,29 @@ details .pair{margin:12px 0 6px}
 footer{padding:20px 0 24px;border-top:1px solid var(--line);color:var(--sub);font-size:13px}
 footer a,footer .quiet{color:var(--sub)}
 #home{align-self:start;padding:clamp(30px,4.5vh,58px) 0 42px;min-width:0}
+.customerSetup{border:1px solid #c6e4e8;background:#eefafb;padding:22px 24px;border-radius:15px;margin-bottom:28px}
+.setupHeading,#prepareDefaults,#prepareResult,#prepareProgress{display:flex;align-items:center;justify-content:space-between;gap:18px}
+.setupHeading .tag{color:var(--link);gap:7px}
+#customerTitle{font-size:clamp(26px,2.9vw,36px);margin-top:7px}
+#setupSummary{max-width:63ch;color:#344f54;margin-top:7px;font-size:15px}
+#prepareModels{display:grid;grid-template-columns:1fr 1fr;gap:10px;flex:none}
+#prepareModels button{justify-content:space-between;padding-inline:17px}
+#prepareModels button:disabled{background:#dce9eb;color:#38565d;opacity:1}
+.customerSetup:has(#prepareDefaults:not([hidden])) #prepareModels button{cursor:not-allowed}
+#setupRequirements{margin-top:17px;padding-top:13px;border-top:1px solid #c6e4e8;font-size:14px;color:#435b5e}
+#prepareDefaults,#prepareProgress,#prepareResult,#prepareError{margin-top:14px;font-size:14px}
+#prepareDefaults,#prepareProgress,#prepareResult{padding:12px 14px;border-radius:9px;background:#fff;overflow-wrap:anywhere}
+#prepareDefaults button,#prepareResult button{flex:none}
+#prepareProgress{justify-content:flex-start;gap:12px;color:#224a50;font-weight:600}
+#prepareProgress progress{width:72px;flex:none;accent-color:var(--link)}
+#prepareResult strong{display:flex;align-items:center;gap:6px;color:#086244;font-size:16px}
+#prepareResult p{margin-top:3px;font-size:14px}
 .queueHead{display:flex;align-items:center;gap:16px;padding-bottom:8px;border-bottom:1px solid var(--line)}
 .devices{margin-bottom:30px}
 .deviceHead,.deviceIdentity,.robotHeader,.sendBar,.intakeCheck,.tileTop{display:flex;align-items:center}
 .deviceHead,.robotHeader,.sendBar,.tileTop{justify-content:space-between;gap:16px}
-.deviceHead h1{font-size:clamp(28px,2.9vw,36px)}
+.deviceHead h2{font-size:clamp(23px,2.3vw,28px);align-self:center}
+.deviceHead .confirmActions{gap:10px}
 #refreshDevices{font-size:14px}
 #deviceScan{margin-top:8px;font-size:14px}
 #deviceList{display:grid;gap:12px}
@@ -78,7 +96,7 @@ footer a,footer .quiet{color:var(--sub)}
 #deviceNotice{font-weight:600;color:#086948}
 #deviceNote{margin-top:10px;font-size:14px;max-width:82ch;overflow-wrap:anywhere}
 #deviceEmpty,.device{padding:22px 24px;border-radius:15px;background:#f4f8f9;overflow-wrap:anywhere;border:1px solid #d8e4e6}
-#deviceEmpty{background:var(--wash)}
+#deviceEmpty{background:var(--wash);padding:14px 18px;font-size:14px}
 #deviceEmpty strong{margin-right:4px}
 .deviceInfo{flex:1;min-width:0}
 .deviceIdentity{gap:6px 16px;flex-wrap:wrap}
@@ -190,6 +208,8 @@ dd{overflow-wrap:anywhere;font-weight:600}
 #profileOpen{max-width:min(22vw,190px);text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
 #authForm,.formWrap{min-width:0}
 @media(max-width:960px){
+ .setupHeading{align-items:stretch;flex-direction:column;gap:14px}
+ #setupSummary{max-width:none}
  #auth{gap:5%;grid-template-columns:42% minmax(0,1fr)}
  .showcase .tag,.caption{left:20px;right:20px}
  .bar{gap:14px}
@@ -213,7 +233,8 @@ dd{overflow-wrap:anywhere;font-weight:600}
  #home{padding:31px 0}
  .devices{margin-bottom:30px}
  .deviceHead{gap:10px}
- .deviceHead h1{font-size:clamp(25px,6.8vw,31px)}
+ .customerSetup{padding:18px;margin-bottom:24px}
+ #prepareDefaults,#prepareResult{flex-direction:column;align-items:stretch;gap:10px}
  #deviceEmpty,.device{padding:20px}
  .robotHeader{flex-wrap:wrap;gap:6px}
  .prepareBar{align-items:stretch;flex-direction:column;gap:12px;margin-top:10px;padding-top:12px}
@@ -240,6 +261,11 @@ dd{overflow-wrap:anywhere;font-weight:600}
  dialog{padding:18px 20px 24px}
 }
 @media(max-width:550px){
+ .customerSetup{padding:16px}
+ #prepareModels button{padding-inline:9px;gap:4px;font-size:14px;justify-content:center}
+ #prepareModels svg{width:16px}
+ #prepareProgress{align-items:start;flex-direction:column;gap:8px}
+ #prepareProgress progress{width:100%}
  #refreshDevices{width:44px;padding-inline:0;flex:none}
  #refreshDevices span{display:none}
  .device{padding:16px}
@@ -256,6 +282,8 @@ dd{overflow-wrap:anywhere;font-weight:600}
  .tools svg{height:17px;width:17px}
 }
 @media(max-width:440px){
+ #prepareModels{grid-template-columns:1fr;gap:8px}
+ #prepareModels button{justify-content:space-between;padding-inline:15px}
  .handoffSteps{grid-template-columns:1fr}
  .pair{grid-template-columns:1fr}
  .bar nav{justify-content:space-between;gap:8px;width:100%}

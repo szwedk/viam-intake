@@ -13,7 +13,7 @@
 <header>
   <div class="bar">
     <div class="brand"><img src="/robostore-logo-black.png" width="139" alt="RoboStore"><span>Intake hub</span><b id="stationName"></b></div>
-    <nav aria-label="Station"><a class="guide" href="https://github.com/szwedk/viam-intake/blob/main/HANDOFF.md" target="_blank" rel="noopener">Operator guide ↗</a>
+    <nav aria-label="Station"><a class="guide" href="https://github.com/szwedk/viam-intake/blob/main/HANDOFF.md" target="_blank" rel="noopener">Guide ↗</a>
       <button id="profileOpen" class="quiet" hidden>Operator profile</button>
       <button id="logout" class="quiet" hidden>Sign out</button>
     </nav>
@@ -23,14 +23,10 @@
   <p id="loading" role="status">Opening the local station…</p>
   <noscript>Enable JavaScript to open the receiving station.</noscript>
   <section id="auth" hidden>
-    <div class="showcase">
-      <div class="tag"><span></span>Receiving station</div>
-      <img src="/g1.jpg" alt="Unitree G1 humanoid robot">
-      <div class="caption"><b>Unitree G1</b><span>EDU · PC2 setup</span></div>
-    </div>
+    <div class="showcase" aria-hidden="true"><img src="/g1.jpg" alt=""></div>
     <div class="formWrap">
       <h1 id="authTitle">Set up your station</h1>
-      <p id="authIntro">Create a local operator profile. Customers use their own Viam accounts.</p>
+      <p id="authIntro">Use your work email.</p>
       <form id="authForm" method="post">
         <div class="pair" id="operator">
           <label>Your name<input name="name" autocomplete="name" required maxlength="80"></label>
@@ -51,28 +47,30 @@
         <button id="authAction" type="submit" class="primary">Create profile</button>
         <button id="cancelEdit" type="button" class="quiet" hidden>Back to intake</button>
       </form>
-      <p class="privacy" id="privacy">Use a separate computer login for each operator.</p>
+      <p class="privacy" id="privacy"></p>
     </div>
   </section>
 
   <section id="home" hidden>
     <section class="customerSetup" aria-labelledby="customerTitle">
       <div class="setupHeading">
-        <div>
-          <div class="tag"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21v-4m6 4v-4M6 17h12V6h-3V3H9v3H6v11Zm3-8v3m3-3v3m3-3v3"/></svg>Direct Ethernet · PC2 only</div>
-          <h1 id="customerTitle">Customer setup</h1>
-          <p id="setupSummary">Install Viam and test its hotspot and captive portal. The customer links their own account on the next boot.</p>
-        </div>
-        <div id="prepareModels" role="group" aria-label="Match the model on the robot’s label" aria-describedby="setupSummary setupRequirements">
-          <button class="primary" data-prepare="G1 EDU" disabled>Prepare G1 EDU<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
-          <button class="primary" data-prepare="G1-D" disabled>Prepare G1-D<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+        <h1 id="customerTitle">Install Viam</h1>
+        <div id="brandSwitch" role="radiogroup" aria-label="Manufacturer">
+          <label><input type="radio" name="brand" value="Unitree" checked><span>Unitree</span></label>
+          <label><input type="radio" name="brand" value="AgiBot"><span>AgiBot</span></label>
         </div>
       </div>
-      <p id="setupRequirements"><strong>Match the robot’s label.</strong> Park one robot and connect its approved PC2 directly by Ethernet. Never use a motion controller. Wi-Fi may pause briefly. Setup requires preconfigured SSH and a compatible image. Legacy G1-D images are held for review.</p>
-      <div id="prepareDefaults" hidden>
-        <p>Save the SSH username and key filename for this station. Verify the PC2 host key in <code>~/.ssh/known_hosts</code>.</p>
-        <button id="prepareProfile" class="secondary">Edit SSH defaults</button>
-      </div>
+      <form id="prepareModels" method="post" autocomplete="off" aria-describedby="setupRequirements">
+        <label>Model<select id="robotModel" name="model" required disabled><option value="">Select model</option></select></label>
+        <label id="otherLabel" hidden>Model name<input id="otherModel" maxlength="40" disabled required spellcheck="false" placeholder="Chassis label"></label>
+        <label>Computer<select id="computerRole" name="profile" required disabled><option value="">Select model first</option></select></label>
+        <label>Ethernet IP<input id="ethernetHost" name="host" placeholder="Robot IP" autocapitalize="none" spellcheck="false" maxlength="64" required></label>
+        <button class="primary" id="prepareAction" type="button" disabled>
+          <span id="prepareLabel">Prepare robot</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+        </button>
+      </form>
+      <p id="setupRequirements">Park the robot. Keep Ethernet connected during the hotspot test.</p>
       <div id="prepareProgress" role="status" hidden>
         <progress aria-label="Customer setup in progress"></progress>
         <span id="prepareStatus"></span>
@@ -82,15 +80,12 @@
     </section>
     <section class="devices" aria-labelledby="devicesTitle">
       <div class="deviceHead robotHeader">
-        <h2 id="devicesTitle" class="deviceInfo">Connected robots</h2>
+        <h2 id="devicesTitle" class="deviceInfo">Paired robots</h2>
         <div class="confirmActions">
-          <button id="cableOpen" class="secondary" aria-haspopup="dialog" title="Pair only. This installs nothing.">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21v-4m6 4v-4M6 17h12V6h-3V3H9v3H6v11Zm3-8v3m3-3v3m3-3v3"/></svg>
-            Connect by cable
-          </button>
-          <button id="refreshDevices" class="secondary" aria-label="Refresh connected robots">
+          <button id="sshOpen" class="quiet" aria-haspopup="dialog">Pair robot</button>
+          <button id="refreshDevices" class="quiet" aria-label="Refresh connected robots">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v5h-5M4 18v-5h5M20 11a8 8 0 0 0-14-4M4 13a8 8 0 0 0 14 4"/></svg>
-            <span>Refresh</span>
+
           </button>
         </div>
       </div>
@@ -99,10 +94,10 @@
       <p id="deviceActionError" role="alert" class="error" hidden></p>
       <p id="deviceError" role="alert" class="error" hidden></p>
       <div id="deviceList"></div>
-      <p id="deviceEmpty" hidden><strong>No paired robots detected.</strong> Choose <b>Connect by cable</b> to pair without installing software. Customer setup works without pairing first.</p>
+      <p id="deviceEmpty" hidden>No paired robots online.</p>
       <p class="note" id="deviceNote" hidden></p>
     </section>
-    <section class="queue" aria-labelledby="queueTitle">
+    <section class="queue" id="activity" aria-labelledby="queueTitle">
       <div class="queueHead">
         <h2 id="queueTitle">Activity</h2>
         <div class="watcher">
@@ -117,34 +112,35 @@
       <p id="importNotice" role="status" hidden></p>
       <p id="importError" role="alert" class="error" hidden></p>
       <p id="queueError" role="alert" class="error" hidden></p>
-      <p id="empty" hidden>No jobs in the queue.</p>
+      <p id="empty" hidden>No jobs yet.</p>
       <div id="rows"></div>
       <p class="note" id="queueHint" hidden></p>
     </section>
     <details id="moreOptions">
-      <summary>More options</summary>
+      <summary>Station tools</summary>
       <div class="tools">
           <button id="importOpen" class="secondary" aria-describedby="manifestHelp">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 14v6h16v-6"/></svg>
             Import approved robots
           </button>
           <input id="manifestFile" type="file" accept=".json,application/json" multiple hidden aria-label="Approved robot JSON files">
-          <button id="sshOpen" class="secondary" title="Pair a computer or check it for installation">Check a computer</button>
-          <button id="usbOpen" class="secondary">Open G1 setup</button>
+          <button id="cableOpen" class="secondary" aria-haspopup="dialog">Pair G1 by cable</button>
+          <button id="usbOpen" class="secondary">G1 USB setup</button>
         <a id="autoDownload" class="secondary" href="/Robot-Setup.zip" download>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
-          Download auto-installer
+          Offline installer
         </a>
       </div>
-      <p class="note">To pair a robot without installing anything, choose <b>Check a computer</b> and then <b>Pair only</b>.</p>
         <details id="autoSteps">
-          <summary>How to run the offline installer on PC2</summary>
-          <p>Use one eligible Wi-Fi adapter. Park the robot. Copy the extracted <code>Robot-Setup</code> folder to PC2. Never use a motion controller. Open a terminal in that folder and run the command for your model.</p>
+          <summary>Run offline on Linux</summary>
+          <p>On the approved computer, open the extracted folder. Use the matching profile and model. This skips the hotspot test.</p>
+          <div class="command"><div><strong>Example · AgiBot companion</strong><code>bash Receive.sh --profile agibot-companion --model X2</code></div></div>
+          <div class="command"><div><strong>Example · Unitree companion</strong><code>bash Receive.sh --profile unitree-companion --model G1</code></div></div>
           <div class="command"><div><strong>G1-D</strong><code id="g1dCommand">bash Receive.sh --g1-d</code></div><button id="g1dCopy" class="quiet" aria-label="Copy G1-D command">Copy</button></div>
           <div class="command"><div><strong>H2 Plus or G1 EDU</strong><code id="autoCommand">bash Receive.sh</code></div><button id="autoCopy" class="quiet" aria-label="Copy H2 Plus or G1 EDU command">Copy</button></div>
-          <p>Approve the administrator prompt. After staging, print the card from <code>~/RoboStore-Cards/</code> on PC2 and match it to the box. Local installs stay off the station queue.</p>
+          <p>Print the matching card from <code>~/RoboStore-Cards/</code>.</p>
         </details>
-      <div class="resources"><a target="_blank" rel="noopener" href="https://app.viam.com/">Viam ↗</a><a target="_blank" rel="noopener" href="https://www.dwservice.net/en/home.html">DWService ↗</a><a target="_blank" rel="noopener" href="https://github.com/szwedk/viam-intake/releases/latest">Updates ↗</a></div>
+      <div class="resources"><a target="_blank" rel="noopener" href="https://app.viam.com/">Viam ↗</a><a target="_blank" rel="noopener" href="https://github.com/szwedk/viam-intake/releases/latest">Updates ↗</a></div>
     </details>
   </section>
 </main>
@@ -155,13 +151,12 @@
 
 <dialog id="cableDialog" aria-labelledby="cableTitle" aria-describedby="cableDescription">
   <div class="top"><h2 id="cableTitle">Connect by cable</h2><button class="close" aria-label="Close" autofocus>×</button></div>
-  <p id="cableDescription">Park one robot. Connect this station directly to its authorized development computer (PC2) by Ethernet. Both ends must be on the same subnet.</p>
-  <p>Confirm the trusted PC2 key for <code>192.168.123.164</code> is in this station’s <code>~/.ssh/known_hosts</code>. The station uses the SSH username and key saved in your profile.</p>
+  <p id="cableDescription">Connect one parked G1 to its trusted PC2 at 192.168.123.164.</p>
   <div id="cableDefaults" hidden>
     <p>Save your SSH username and key filename before continuing.</p>
     <button id="cableProfile" class="secondary">Edit SSH defaults</button>
   </div>
-  <p id="cableInstruction"><strong>Choose the model to pair it with this station.</strong> Pairing installs nothing. Check the computer ID, then choose <strong>Prepare for customer</strong> to install Viam and test the hotspot.</p>
+  <p id="cableInstruction">Choose the chassis label. Pairing installs nothing.</p>
   <div id="cableModels">
     <button class="primary" data-model="G1-D">G1-D</button>
     <button class="primary" data-model="G1 EDU">G1 EDU</button>
@@ -186,7 +181,7 @@
   <a href="https://github.com/szwedk/viam-intake/blob/main/G1.md" target="_blank" rel="noopener">Hardware checks and first boot ↗</a>
 </dialog>
 <dialog id="sshDialog" aria-labelledby="sshTitle">
-  <div class="top"><h2 id="sshTitle">Check a computer</h2><button class="close" aria-label="Close">×</button></div>
+  <div class="top"><h2 id="sshTitle">Pair a robot</h2><button class="close" aria-label="Close">×</button></div>
   <form id="sshForm" method="post" autocomplete="off">
     <label>Computer role<select name="profile">
       <option value="unitree-dev">Unitree development computer</option>
@@ -202,10 +197,10 @@
     <small>Get the public key from /etc/ssh/ssh_host_ed25519_key.pub on the verified computer. Never paste private keys or passwords.</small>
     <label class="check"><input name="verified" type="checkbox" required>I matched this public key and computer role to the physical robot.</label>
     <div class="pair">
-      <button class="dark" type="submit">Check computer</button>
-      <button class="secondary" id="pairOnly" type="submit" aria-describedby="pairHint">Pair only</button>
+      <button class="secondary" type="submit">Check for staging</button>
+      <button class="primary" id="pairOnly" type="submit" aria-describedby="pairHint">Pair only</button>
     </div>
-    <small id="pairHint">Pairing saves this computer on the station for automatic recognition. It uses the device ID if the serial is blank and installs nothing.</small>
+    <small id="pairHint">Pair only saves this computer for automatic recognition.</small>
   </form>
   <form id="approveForm" method="post" hidden autocomplete="off">
     <dl id="machine"></dl>

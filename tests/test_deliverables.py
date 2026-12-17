@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import deliverables
 import devices
+from receive_g1 import MODEL_PRESETS
 import station
 
 
@@ -76,6 +77,7 @@ class DeliverableTests(unittest.TestCase):
         self.assertIn("Already saved", second)
         self.assertEqual(response.split("~/")[1], second.split("~/")[1])
         for change in (dict(configured=True), dict(configured=None), dict(hotspot_port_busy=True),
+                       dict(customer_staged=True, customer_ready=False), dict(customer_staged=True),
                        dict(staged_hotspot=False), dict(hotspot_port_busy=None),
                        dict(python_version="3.8.10"), dict(nm_version="1.22.10"),
                        dict(nm_version="unknown"), dict(agent_only=True), dict(guarded=True)):
@@ -85,6 +87,21 @@ class DeliverableTests(unittest.TestCase):
                 self.assertNotIn("Device Config", text)
                 self.assertIn("Pause setup", text)
                 self.assertIn("Review required", self.send("report")[0])
+
+    def test_model_labels_follow_approved_presets_and_keep_companion_guides_generic(self):
+        self.info.update(guarded=False, agent_only=True)
+        for row in MODEL_PRESETS:
+            for profile in row["profiles"]:
+                with self.subTest(model=row["model"], profile=profile):
+                    label = row["brand"] + " " + row["model"]
+                    self.job.update(model=label.lower(), profile=profile)
+                    guide, _ = self.send("guide")
+                    self.assertTrue(guide.startswith(label + " — Viam setup"))
+                    if profile.endswith("-companion"):
+                        self.assertNotIn("PC2", guide)
+        for model in ("private-host", "Unitree Go2", "private-G2"):
+            self.job.update(model=model, profile="agibot-companion")
+            self.assertTrue(self.send("guide")[0].startswith("Development computer —"))
 
     def test_invalid_or_unstaged_agent_gets_review_instructions(self):
         for change in (dict(guarded=False), dict(guarded=1), dict(agent_only=True),

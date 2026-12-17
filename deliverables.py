@@ -1,26 +1,35 @@
-"""Render credential-free PC2 documents from a small, explicit set of probe fields."""
+"""Render credential-free setup documents from a small, explicit set of probe fields."""
 import hashlib
 import re
 
 import station
+from receive_g1 import MODEL_PRESETS, canonical_model, validate_profile
 from release import VERSION
 
 FILES = {"guide": "setup-guide.txt", "report": "intake-report.txt"}
-MODELS = {
-    "g1d": "G1-D", "g1edu": "G1 EDU", "g1": "G1", "h2plus": "H2 Plus",
-    "h2+": "H2 Plus", "g2": "G2", "x2": "X2", "a3": "A3",
-}
+MODELS = {row["model"] for row in MODEL_PRESETS}
 INVALID = "Refresh the connected computer and select a current document."
 FAILED = "Document transfer was not confirmed. Check the computer and destination."
 
 
 def _model(job):
     # Never echo arbitrary labels, hardware strings or data supplied by the target.
-    raw = job.get("model")
+    raw, profile = job.get("model"), job.get("profile")
     if not isinstance(raw, str):
         return "Development computer"
-    key = re.sub(r"^(?:unitree|agibot)", "", re.sub(r"[ _-]", "", raw.lower()))
-    return MODELS.get(key, "Development computer")
+    if profile is not None:
+        try:
+            validate_profile(profile, raw)
+        except ValueError:
+            return "Development computer"
+    model = canonical_model(raw)
+    if model not in MODELS:
+        return "Development computer"
+    if profile is None:
+        return model
+    # The A2 label appears under both manufacturers. Keep the verified brand.
+    brand = "AgiBot" if profile.startswith("agibot-") else "Unitree"
+    return f"{brand} {model}"
 
 
 def _version(value):
@@ -55,6 +64,8 @@ def _handoff(info):
         return "hold", "The setup method is unclear. Ask the receiving team to check the installation."
     if modes[0] or modes[1]:
         return "network", "Use the existing network. The agent waits for machine credentials."
+    if info.get("customer_staged") is True and info.get("customer_ready") is not True:
+        return "hold", "The customer hotspot test is incomplete. Have the receiving team verify the handoff."
     if (not _meets_minimum(info.get("nm_version"), (1, 30))
             or not _meets_minimum(info.get("python_version"), (3, 10))
             or info.get("hotspot_port_busy") is not False):
@@ -72,7 +83,7 @@ def _guide(model, info):
 Use the existing network
 The agent waits for your machine credentials. No Viam setup hotspot or QR card is needed.
 
-1. Connect the development computer to the internet through its usual vendor network settings.
+1. Connect the approved computer to the internet through its usual vendor network settings.
    Leave the vendor’s network and update services in place.
 2. At https://app.viam.com/ create a new, empty machine in your own organization and location.
 3. On a device you control, obtain that machine’s private viam.json file.
@@ -84,7 +95,7 @@ The agent waits for your machine credentials. No Viam setup hotspot or QR card i
 """
         if info.get("agent_only") is True:
             steps = steps[:steps.index("3. On a device")] + """
-3. On PC2, open a terminal. Find the 12-character device ID in your intake report.
+3. On the approved computer, open a terminal. Find the 12-character device ID in your intake report.
    Replace YOUR_ID in the following command with that ID.
    sudo /usr/bin/python3 -I /var/lib/robostore-viam/claim_local.py --device-id YOUR_ID
 4. Once prompted, copy Machine cloud credentials from the part status menu in Viam.

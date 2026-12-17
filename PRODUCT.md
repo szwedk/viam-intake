@@ -7,7 +7,7 @@ Web. A local receiving station runs in a colleague's browser, including when lau
 Python and the existing HTML customer-card workflow. Local static assets, JavaScript and CSS keep the release usable without cloud dependencies at the bench.
 
 ## Users
-Receiving technicians need equal access to guided installation on a fresh G1 EDU and authenticated SSH intake on approved computers. Their colleagues install the same public GitHub release independently.
+Receiving technicians prepare Unitree and AgiBot development computers and separate Linux companions over Ethernet. Keep offline setup and optional software available under secondary controls. Their colleagues install the same public GitHub release independently.
 
 ## Product purpose
 Preinstall Viam on supported development computers, leave ownership to the customer and produce the correct private setup card. Keep physical identification, access verification, installation, network checks and customer claim distinct.

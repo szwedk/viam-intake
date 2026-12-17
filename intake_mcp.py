@@ -7,19 +7,40 @@ import re
 import stat
 import sys
 
+from receive_g1 import MODEL_PRESETS, validate_profile
 from station import PROFILES, SERIAL
 
 MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 META = "io.modelcontextprotocol/"
-INFO = {"name": "robostore-intake", "version": "1.4.0"}
+INFO = {"name": "robostore-intake", "version": "1.5.0"}
 CAPABILITIES = {"tools": {"listChanged": False}}
 LIMIT = 65536
 FOLDERS = {"inbox": ".json", "held": ".json", "done": ".json", "cards": ".html"}
 
+INTAKE_PROFILES = {
+    "presets": MODEL_PRESETS,
+    "roles": {
+        "unitree-dev": "Authorized Unitree development computer. For G1 EDU or G1-D verify the Orin NX PC2.",
+        "h2-plus-pc2": "H2 Plus Intel i7 development PC2 only.",
+        "agibot-dev": "Authorized AgiBot development computer with permission for a native Linux install.",
+        "unitree-companion": "Separate approved Linux companion for a Unitree robot.",
+        "agibot-companion": "Separate approved Linux companion for an AgiBot robot.",
+    },
+    "other_models": "Use a separately qualified Linux companion when the product family is unknown.",
+    "checks": [
+        "Park the robot. Match the physical label and the computer’s role. Never install on a motion controller.",
+        "Use a trusted SSH key and direct Ethernet for the customer hotspot test.",
+        "Confirm unclaimed 64-bit Linux, Python 3.10+, systemd, dnsmasq and NetworkManager 1.30+.",
+        "Verify the Wi-Fi adapter supports access point mode and TCP port 80 is free.",
+        "Keep the setup card private. The customer links their own Viam account.",
+    ],
+    "scope": "Model and role guidance only. No hardware was contacted or qualified.",
+}
+
 G1 = {
-    "G1-D": "Park and verify the G1-D development PC2 with an Orin NX, Jetson serial and wired PC2 address. "
-            "Use Receive by cable with trusted SSH or run bash Receive.sh --g1-d in Robot-Setup on PC2.",
+    "G1-D": "For onboard setup verify the Orin NX development PC2, Jetson serial and wired PC2 address. "
+            "Hold incompatible legacy images. A separate approved Linux companion uses unitree-companion.",
     "G1 EDU": "Verify the authorized ARM64 Jetson Orin NX PC2, its local wired address and a dedicated AP-capable Wi-Fi "
               "adapter. Use profile unitree-dev and model G1 EDU. From the verified unzipped "
               "release on that Linux computer, an operator can run sudo /usr/bin/python3 -I receive_g1.py.",
@@ -64,7 +85,8 @@ def tool(name, description, fields=()):
 TOOLS = {item["name"]: item for item in (
     tool("station_status", "Count private local queue records. Does not check the worker or contact robots."),
     tool("serial_status", "Check local queue and card presence for one unit ID.", ("serial",)),
-    tool("g1_intake", "Explain G1 EDU development PC and base G1 companion intake."),
+    tool("intake_profiles", "List Unitree and AgiBot model presets, eligible computer roles and intake checks."),
+    tool("g1_intake", "Explain G1 EDU, G1-D and base G1 computer requirements."),
     tool("validate_manifest", "Check the five non-secret install fields and local duplicates. "
          "Never send a host, key, path, or password. No approval or network access.", FIELDS),
     tool("operator_handoff", "Prepare the next operator steps for one unit without exposing its card.",
@@ -117,21 +139,11 @@ def lookup(root, serial):
 
 
 def profile_issue(args):
-    model = re.sub("[^a-z0-9+]", "", args["model"].lower())
-    profile = args["profile"]
-    if model in ("g1d", "unitreeg1d") and profile != "unitree-dev":
-        return "Use the verified G1-D development PC2 and unitree-dev."
-    if profile == "h2-plus-pc2" and model not in ("h2plus", "h2+"):
-        return "The PC2 profile requires model H2 Plus."
-    if profile.endswith("-dev"):
-        if "h2plus" in model or "h2+" in model:
-            return "Use the H2 Plus PC2 profile for the authorized onboard computer."
-        if "x2" in model or "a3" in model:
-            return "Use an approved companion for this restricted model."
-    if model.startswith(("g1", "unitreeg1")):
-        if profile == "unitree-companion" or (model in ("g1edu", "unitreeg1edu", "g1d", "unitreeg1d") and profile == "unitree-dev"):
-            return None
-        return "Use unitree-companion for base G1. Only verified G1 EDU or G1-D PC2s use unitree-dev."
+    """Translate the shared installer policy for the dashboard and read-only MCP."""
+    try:
+        validate_profile(args["profile"], args["model"])
+    except ValueError as issue:
+        return str(issue)
     return None
 
 
@@ -150,6 +162,8 @@ def call(root, name, args):
                 ("pattern" in rule and not re.fullmatch(rule["pattern"], value)) or
                 ("enum" in rule and value not in rule["enum"])):
             return content({"error": "Invalid field format.", "field": field}, True)
+    if name == "intake_profiles":
+        return content(INTAKE_PROFILES)
     if name == "g1_intake":
         return content(G1)
     if name == "validate_manifest":
@@ -169,7 +183,7 @@ def call(root, name, args):
         return content(data, not data["valid"])
     if name == "operator_handoff":
         data["handoff"] = [
-            "Match the unit ID, approved development computer and private card before packing.",
+            "Match the unit ID, approved development computer or companion, and private card before packing.",
             "Confirm the qualified radio and firmware passed a separate end-to-end customer pilot.",
             "Follow vendor procedures to retire warehouse access, Wi-Fi profiles and temporary support enrollment.",
             "Leave Viam unclaimed. The customer creates a machine, copies Machine cloud credentials, "

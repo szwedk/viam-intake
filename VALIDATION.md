@@ -1,4 +1,13 @@
-# Viam intake validation · 1.4.0
+# Viam intake validation · 1.5.0
+
+## Unitree and AgiBot intake · December 17, 2026
+
+- Automated checks covered the 46 presets and five computer roles. Authenticated loopback requests exercised all 78 offered combinations and a custom companion for each brand with simulated SSH responses.
+- Chrome passed 42 checks with simulated targets at widths from 320 to 1320 pixels, including station setup, selection changes, held devices, private card download and repeated clicks.
+- On a development build before the final catalog edits, an isolated ARM64 Ubuntu VM used the AgiBot X2 companion profile. All 137 wired probes succeeded during preparation. After a fresh boot the simulated Wi-Fi client joined on retry. DHCP, DNS, SSH and TCP 4772 worked. Viam’s own setup page returned HTTP 200 with AgiBot, X2 and Device Config. No account was linked.
+- On the final local installer, a second ARM64 Ubuntu VM used the Unitree Go2 companion profile. All 136 Ethernet probes passed. The exported card matched byte for byte. After reboot, Viam started unclaimed with zero restarts. The virtual Wi-Fi client joined on retry and reached Viam’s Unitree Go2 setup page over HTTP. The station then reconnected over SSH.
+
+The catalog records intake choices. Each hardware, OS and radio combination needs a physical pilot before shipment. These software checks establish neither robot compatibility nor a completed customer claim.
 
 ## Ethernet shortcut · December 17, 2026
 

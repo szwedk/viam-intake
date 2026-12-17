@@ -2,9 +2,17 @@
 const byId = id => document.getElementById(id);
 const show = (id, visible = true) => { byId(id).hidden = !visible; };
 const put = (id, value) => { byId(id).textContent = value; };
-const errorAt = (id, message = '') => { put(id, message); show(id, !!message); };
+const errorAt = (id, message = '') => {
+  put(id, message); show(id, !!message);
+  if (message && ['importNotice','importError','queueError'].includes(id)) show('activity');
+};
 const auth = byId('authForm'), ssh = byId('sshForm'), approve = byId('approveForm');
-const prepareButtons = [...byId('prepareModels').querySelectorAll('button')];
+const prepareForm = byId('prepareModels'), prepareButton = byId('prepareAction');
+const modelInput = byId('robotModel'), otherInput = byId('otherModel');
+const computer = byId('computerRole'), address = byId('ethernetHost');
+const brandRadios = [...byId('brandSwitch').querySelectorAll('input')];
+const selectedBrand = () => brandRadios.find(radio => radio.checked).value;
+let options = null;
 const field = (form, name) => form.elements.namedItem(name);
 const values = form => Object.fromEntries(new FormData(form));
 let mode, profile, check, polling, busy = false, requestId = 0;
@@ -39,7 +47,11 @@ function clearSession() {
   clearInterval(polling);
   stopDevices();
   token = bootstrap = '';
-  profile = check = null;
+  profile = check = options = null;
+  brandRadios[0].checked = true;
+  prepareForm.reset();
+  resetModels();
+  show('activity', false);
   returnToCable = false;
   pairedDevice = '';
   pendingImport = null;
@@ -69,9 +81,8 @@ function authView(next) {
   field(auth,'password').autocomplete = login ? 'current-password' : 'new-password';
   if (edit) for (const [key, value] of Object.entries(profile)) field(auth,key).value = value;
   put('authTitle', edit ? 'Operator profile' : login ? 'Sign in to Intake' : 'Set up your station');
-  put('authIntro', edit ? 'These defaults fill in each new SSH check. The robot address and public key are verified separately.' :
-    login ? 'Use the local operator profile you created on this computer.' :
-      'Create a local operator profile. Customers use their own Viam accounts.');
+  put('authIntro', edit ? 'SSH settings stay on this computer.' : login ? '' : 'Create a local operator account.');
+  show('authIntro', !login);
   put('authAction', edit ? 'Save profile' : login ? 'Sign in' : 'Create profile');
   put('passwordText', login ? 'Local password' : 'Create a local password');
   const needsLink = mode === 'register' && !bootstrap;
@@ -83,7 +94,7 @@ function authView(next) {
 function dashboard(user) {
   profile = user;
   clearPreparation();
-  show('prepareDefaults', !(profile.user && profile.key));
+  if (!options) loadOptions();
   updatePrepareButtons();
   auth.reset(); show('auth', false); show('loading', false);
   for (const id of ['home','profileOpen','logout','quit']) show(id);
@@ -155,7 +166,7 @@ function stopDevices() {
   clearPreparation();
   preparing();
   setDeviceBusy(false);
-  for (const button of prepareButtons) button.disabled = true;
+  prepareButton.disabled = true;
 }
 const softwareState = new Map();
 function setDeviceBusy(pending) {
@@ -167,10 +178,64 @@ function setDeviceBusy(pending) {
   }
 }
 
+function needsSSH() { return !(profile?.user && profile?.key); }
 function updatePrepareButtons() {
-  const locked = !token || !profile?.user || !profile.key || deviceRequest !== scanRequest || byId('cableOpen').disabled;
-  for (const button of prepareButtons) button.disabled = locked;
+  const locked = !token || deviceRequest !== scanRequest || byId('cableOpen').disabled;
+  prepareButton.disabled = locked || !options;
+  put('prepareLabel', needsSSH() ? 'Set up SSH' : 'Prepare robot');
+  const controls = [...brandRadios,modelInput,computer,address,otherInput];
+  for (const control of controls) control.disabled = locked || !options;
+  computer.disabled ||= !modelInput.value;
+  otherInput.disabled ||= modelInput.value !== 'other';
 }
+function resetModels() {
+  const choices = (options?.models || []).filter(item => item.brand === selectedBrand());
+  modelInput.replaceChildren(new Option('Select model', ''), ...choices.map(item => new Option(item.model,item.model)));
+  if (choices.length) modelInput.add(new Option('Other model…','other'));
+  modelInput.value = '';
+  chooseModel();
+}
+function chooseModel() {
+  const brand = selectedBrand(), other = modelInput.value === 'other';
+  const preset = options?.models.find(row => row.brand === brand && row.model === modelInput.value);
+  const roles = other ? [brand.toLowerCase() + '-companion'] : preset?.profiles || [];
+  const label = role => role.endsWith('-companion') ? 'Linux companion' :
+    role === 'h2-plus-pc2' || ['G1-D','G1 EDU'].includes(preset?.model) ? 'Development PC2' : 'Development PC';
+  computer.replaceChildren(...roles.map(role => new Option(label(role), role)));
+  if (!roles.length) computer.add(new Option('Select model first', ''));
+  otherInput.value = '';
+  show('otherLabel', other);
+  chooseComputer();
+  if (other && !otherInput.disabled) otherInput.focus();
+}
+function chooseComputer() {
+  clearPreparation();
+  const g1 = computer.value === 'unitree-dev' && ['G1 EDU','G1-D'].includes(modelInput.value);
+  address.value = g1 ? options.g1_host : '';
+  address.placeholder = computer.value.endsWith('-companion') ? 'Companion IP' : 'Computer IP';
+  put('setupRequirements', computer.value.endsWith('-companion')
+    ? 'Use a separate Linux computer. Wi-Fi may pause during the hotspot test.'
+    : 'Park the robot and use its approved development PC. Wi-Fi may pause during testing.');
+  updatePrepareButtons();
+}
+async function loadOptions() {
+  const session = token;
+  try {
+    const result = await api('intake-options');
+    if (session !== token) return;
+    if (!Array.isArray(result.models) || !result.models.length) throw new Error('Model list unavailable.');
+    options = result;
+    resetModels();
+  } catch (err) {
+    if (session === token) errorAt('prepareError', err.message + ' Reload to retry.');
+  }
+}
+for (const radio of brandRadios) radio.onchange = resetModels;
+modelInput.onchange = chooseModel;
+computer.onchange = chooseComputer;
+address.oninput = clearPreparation;
+otherInput.oninput = () => { address.value = ''; clearPreparation(); };
+prepareForm.onsubmit = event => event.preventDefault();
 function clearPreparation() {
   errorAt('prepareError');
   byId('prepareResult').replaceChildren();
@@ -178,30 +243,34 @@ function clearPreparation() {
 }
 function preparing(model = '') {
   const pending = !!model;
-  for (const id of ['cableOpen','profileOpen','quit']) byId(id).disabled = pending;
+  for (const id of ['cableOpen','profileOpen','quit','sshOpen']) byId(id).disabled = pending;
   byId('moreOptions').inert = pending;
   byId('prepareModels').setAttribute('aria-busy', String(pending));
-  put('prepareStatus', pending ? 'Preparing ' + model + ' · Keep Ethernet connected through the Viam installation and hotspot test.' : '');
+  put('prepareStatus', pending ? 'Preparing ' + model + ' · Keep Ethernet connected.' : '');
   show('prepareProgress', pending);
 }
-byId('prepareProfile').onclick = () => {
-  authView('profile');
-  field(auth, profile.user ? 'key' : 'user').focus();
-};
-for (const button of prepareButtons) button.onclick = async () => {
-  if (!token || deviceRequest !== scanRequest || button.disabled || byId('home').hidden) return;
+prepareButton.onclick = async () => {
+  if (!token || deviceRequest !== scanRequest || prepareButton.disabled || byId('home').hidden) return;
+  if (needsSSH()) {
+    authView('profile');
+    field(auth, profile.user ? 'key' : 'user').focus();
+    return;
+  }
+  if (!prepareForm.reportValidity()) return;
+  const model = (modelInput.value === 'other' ? otherInput.value : modelInput.value).trim();
+  const payload = {model, profile:computer.value, host:address.value.trim()};
   // Only a read-only discovery request may be interrupted. The installer verifies PC2 afresh.
   if (scanRequest) scanRequest.abort();
   scanRequest = null;
-  const session = token, model = button.dataset.prepare;
+  const session = token;
   const request = deviceRequest = new AbortController();
   clearPreparation();
   preparing(model);
   setDeviceBusy(true);
-  put('deviceScan', 'Discovery paused during customer setup.');
+  put('deviceScan', '');
   errorAt('deviceActionError'); errorAt('deviceNotice');
   try {
-    const result = await api('prepare-customer', {model}, request.signal);
+    const result = await api('prepare-customer', payload, request.signal);
     if (session !== token || request !== deviceRequest) return;
     if (result?.status !== 'customer-ready') throw new Error(result?.message || 'Check the PC2 and Ethernet connection.');
     if (result.model !== model || result.unclaimed !== true || result.hotspot_test !== 'passed' ||
@@ -209,11 +278,10 @@ for (const button of prepareButtons) button.onclick = async () => {
         typeof result.serial !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$/.test(result.serial)) {
       throw new Error('The station could not verify this handoff. Check the robot before shipping.');
     }
-    const detail = node('div',''), title = node('strong', model + ' · ' + result.serial + ' · Ready for customer setup');
+    const detail = node('div',''), title = node('strong', model + ' · ' + result.serial);
     title.prepend(icon('check'));
-    detail.append(title, node('p','Hotspot test passed. Viam is unclaimed and starts setup on the next boot.'),
-                  node('p','Private setup card saved on this station. Match it to the robot before packing.'));
-    const card = node('button','Download private setup card');
+    detail.append(title, node('p','Hotspot tested. Unclaimed and ready for next boot.'));
+    const card = node('button','Download private card');
     card.className = 'secondary';
     card.prepend(icon('guide'));
     card.onclick = () => {
@@ -222,7 +290,7 @@ for (const button of prepareButtons) button.onclick = async () => {
     byId('prepareResult').replaceChildren(detail,card);
     show('prepareResult');
   } catch (err) {
-    if (session === token && request === deviceRequest) errorAt('prepareError', model + ' · Setup held. ' + err.message);
+    if (session === token && request === deviceRequest) errorAt('prepareError', model + ' · ' + err.message);
   } finally {
     if (request === deviceRequest) {
       deviceRequest = null;
@@ -271,8 +339,8 @@ function softwarePlan(items, id, path = new Set(), ordered = new Set()) {
 
 function readOnlyInfo(device) {
   if (device.configured !== true) return node('p', 'No changes are available for this computer.');
-  const info = node('p', 'Check the machine’s online status separately in the ');
-  const dashboard = node('a', 'Viam dashboard ↗');
+  const info = node('p', '');
+  const dashboard = node('a', 'Open Viam Fleet ↗');
   dashboard.className = 'viamDashboard';
   dashboard.href = 'https://app.viam.com/';
   dashboard.target = '_blank';
@@ -292,36 +360,25 @@ function customerHandoff(device, state) {
   const section = node('div',''), row = node('div',''), preview = node('div','');
   section.className = 'customerHandoff';
   row.className = 'prepareBar';
-  const title = node('strong', ready ? 'Ready for customer handoff' :
-    eligible ? 'Customer handoff · Hotspot test pending' : 'Customer handoff unavailable');
+  const title = node('strong', ready ? 'Hotspot tested · Unclaimed' :
+    eligible ? 'Viam Agent + hotspot' : 'Setup on hold');
   title.setAttribute('role','status');
-  const action = node('button', ready ? 'Save private card' : 'Prepare for customer');
+  const action = node('button', ready ? 'Download card' : 'Prepare robot');
   action.className = 'prepareCustomer primary';
   action.prepend(icon(ready ? 'guide' : 'send'));
   action.dataset.locked = String(!eligible && !ready);
   action.disabled = !eligible && !ready;
   preview.append(title);
   if (ready || eligible) {
-    const steps = node('ol','');
-    steps.className = 'handoffSteps';
-    const staged = device.nodes.some(item => item.id === 'hotspot' && item.status === 'Staged');
-    const labels = ready
-      ? ['Viam unclaimed','Hotspot test passed','Agent stopped','Setup enabled for next boot']
-      : [staged ? 'Check staged Viam' : 'Install unclaimed Viam','Test the hotspot','Stop the agent','Enable setup on next boot'];
-    for (const label of labels) {
-      const step = node('li',label);
-      if (ready) step.prepend(icon('check'));
-      steps.append(step);
-    }
-    preview.append(steps, node('p', ready
-      ? 'Match the private setup card to ' + customer.serial + '. The customer links their own Viam account.'
-      : 'Keep Ethernet connected. The test may interrupt Wi-Fi. The customer links their own Viam account.'));
+    preview.append(node('p', ready ? customer.serial + ' · Starts on next boot' :
+      'Keep Ethernet connected. Wi-Fi may pause.'));
   } else {
     title.className = 'hotspotWarning';
     preview.append(node('p', (customer.status === 'blocked' && customer.detail) ||
       'Connect by Ethernet and refresh to check eligibility. A staged hotspot still needs a test.'));
   }
-  row.append(preview,action);
+  row.append(preview);
+  if (ready || eligible) row.append(action);
   section.append(row);
   if (ready) {
     action.onclick = () => downloadCard(customer.serial);
@@ -502,7 +559,7 @@ function softwarePanel(device, card) {
         trigger.prepend(icon('send'));
         redraw();
         setDeviceBusy(false);
-        put('deviceScan', 'Ethernet and Wi-Fi · Checks every 15 seconds');
+        put('deviceScan', '');
         refreshDevices();
         refresh();
       }
@@ -515,7 +572,7 @@ function softwarePanel(device, card) {
     manual.className = 'manualTools';
     manual.open = !!state.expanded;
     manual.ontoggle = () => { if (manual.isConnected) state.expanded = manual.open; };
-    manual.append(node('summary','Individual installs & internal tools'),prepareBar,grid,bar,feedback);
+    manual.append(node('summary','Software & tools'),prepareBar,grid,bar,feedback);
     card.append(customerHandoff(device,state),manual);
   } else card.append(prepareBar,grid,bar,feedback);
   prepare.hidden = readOnly;
@@ -537,7 +594,8 @@ function deviceCard(device) {
     verified && device.id ? 'ID ' + device.id.toUpperCase() : ''].filter(Boolean).join(' · '));
   connection.className = 'deviceConnection';
   info.append(heading, connection);
-  const detail = device.customer?.status === 'customer-ready' ? '' :
+  const detail = verified && device.configured === true ? 'Linked · Read only' :
+    verified && device.customer ? '' :
     device.detail || (!verified ? 'Verify the computer’s identity before installing.' : '');
   if (detail) {
     const status = node('p', detail);
@@ -549,14 +607,15 @@ function deviceCard(device) {
   header.append(info);
   const check = device.actions?.find(action => action.id === 'check');
   if (check) {
-    const button = node('button', 'Run intake check');
+    const button = node('button', 'Check');
     button.className = 'intakeCheck quiet';
     button.prepend(icon('inspect'));
     button.onclick = () => runDeviceAction(device, check);
     header.append(button);
   }
   card.append(header);
-  if (verified && device.nodes?.length) softwarePanel(device,card);
+  if (verified && device.configured === true) card.append(readOnlyInfo(device));
+  else if (verified && device.nodes?.length) softwarePanel(device,card);
   else {
     softwareState.delete(device.id);
     if (verified) card.append(node('strong','Read only'), readOnlyInfo(device));
@@ -568,7 +627,7 @@ async function refreshDevices() {
   const request = deviceRequest = scanRequest = new AbortController();
   setDeviceBusy(true);
   devicesChanged = false;
-  put('deviceScan', 'Checking Ethernet and Wi-Fi…');
+  if (!lastDevices) put('deviceScan', 'Checking connections…');
   try {
     const result = await api('devices', {}, request.signal);
     if (request !== deviceRequest) return;
@@ -593,7 +652,7 @@ async function refreshDevices() {
     show('deviceEmpty', result.devices.length === 0);
     errorAt('deviceNote', result.devices.length ? result.note || '' : '');
     errorAt('deviceError');
-    put('deviceScan', 'Ethernet and Wi-Fi · Checks every 15 seconds');
+    put('deviceScan', '');
   } catch (err) {
     if (request !== deviceRequest) return;
     lastDevices = '';
@@ -631,7 +690,7 @@ async function runDeviceAction(device, action) {
     if (request === deviceRequest) {
       deviceRequest = null;
       setDeviceBusy(false);
-      put('deviceScan', 'Ethernet and Wi-Fi · Checks every 15 seconds');
+      put('deviceScan', '');
       if (completed || devicesChanged) refreshDevices();
       if (completed) refresh();
     }
@@ -679,17 +738,13 @@ async function refresh() {
     else if (q.watching === false) setWatcher('error', 'Watcher stopped', 'Reopen the station to resume automatic intake.');
     else if (q.watching !== true) setWatcher('unknown', 'Watcher status unavailable');
     else if (q.busy) setWatcher('active', 'Processing approved robots');
-    else setWatcher('active', 'Watching approved jobs', 'Checks every 30 seconds.');
-    show('empty', !q.jobs.length && !q.fault);
+    else setWatcher('active', 'Watching queue');
+    show('activity', !!(q.jobs.length || q.fault || q.busy || !q.watching ||
+      ['importError','importNotice','queueError'].some(id => !byId(id).hidden)));
+    show('empty', !q.jobs.length && !q.fault && !q.busy);
     const staged = q.jobs.some(job => job.status === 'Staged');
-    const tested = q.jobs.some(job => job.status === 'Tested');
     const review = q.jobs.some(job => job.status === 'Review');
-    put('queueHint', [
-      review && 'Review the handoff record and setup card before shipping any robot marked Review.',
-      staged && 'Staged robots still need a hotspot test.',
-      tested && 'Tested robots passed the hotspot check. Match each private setup card to its robot.'
-    ].filter(Boolean).join(' '));
-    show('queueHint', review || staged || tested);
+    errorAt('queueHint', review ? 'Review flagged cards before shipping.' : staged ? 'Staged units still need a hotspot test.' : '');
     const list = q.jobs.map(job => {
       const row = node('div',''), status = node('strong', job.status);
       row.className = 'job'; status.className = job.status;
@@ -697,7 +752,7 @@ async function refresh() {
       time.dateTime = date.toISOString();
       row.append(node('b', job.serial), status, time);
       if (job.card && job.status !== 'Review') {
-        const button = node('button', 'Save private card');
+        const button = node('button', 'Download card');
         button.className = 'quiet';
         button.onclick = () => downloadCard(job.serial);
         row.append(button);
@@ -711,7 +766,7 @@ async function refresh() {
     byId('rows').replaceChildren(...list);
   } catch (err) {
     if (session !== token) return;
-    setWatcher('error', 'Station disconnected');
+    show('activity'); setWatcher('error', 'Station disconnected');
     errorAt('queueError',err.message);
     show('empty', false); show('queueHint', false); put('rows', '');
   } finally {
@@ -809,6 +864,7 @@ manifestFile.onchange = async () => {
   manifestFile.value = '';
   if (!files.length || !session) return;
   errorAt('importError'); show('importNotice', false);
+  show('activity');
   byId('importOpen').disabled = true;
   try {
     if (files.length > 100 || files.reduce((sum, file) => sum + file.size, 0) > 524288)
@@ -861,6 +917,7 @@ byId('confirmImport').onclick = async () => {
   const jobs = pendingImport, session = token;
   pendingImport = null;
   importDialog.close();
+  show('activity');
   byId('importOpen').disabled = true;
   try {
     const {queued} = await api('import', {jobs});
@@ -876,10 +933,13 @@ byId('confirmImport').onclick = async () => {
 
 function resetCheck() {
   check = null; approve.reset();
-  show('sshForm'); show('approveForm', false); put('sshTitle','Check a computer'); errorAt('sshError');
+  show('sshForm'); show('approveForm', false); put('sshTitle','Pair a robot'); errorAt('sshError');
 }
 byId('sshOpen').onclick = () => {
   requestId++; ssh.reset(); resetCheck();
+  field(ssh,'profile').value = computer.value || selectedBrand().toLowerCase() + '-dev';
+  field(ssh,'model').value = modelInput.value === 'other' ? otherInput.value : modelInput.value;
+  field(ssh,'host').value = address.value;
   for (const key of ['user','key']) field(ssh,key).value = profile[key];
   byId('sshDialog').showModal();
 };

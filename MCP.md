@@ -1,4 +1,4 @@
-# RoboStore Intake MCP · 1.4.0
+# RoboStore Intake MCP · 1.5.0
 
 Use this local [Model Context Protocol](https://modelcontextprotocol.io/docs/develop/connect-local-servers) server to check the receiving queue, validate proposed intake details and prepare an operator handoff. Each colleague runs the server under their own receiving account. A colleague on a separate laptop sees only that laptop’s queue.
 
@@ -41,7 +41,7 @@ For a client using the same JSON format, replace the command and arguments for t
 }
 ```
 
-In [VS Code](https://code.visualstudio.com/docs/agent-customization/mcp-servers), use **MCP: Add Server**, select **Command (stdio)** and supply the appropriate launch command with absolute paths. Choose a user-level configuration on the receiving computer. Restart or reconnect your client, then confirm that five tools appear. To disconnect, remove only this entry and restart the client.
+In [VS Code](https://code.visualstudio.com/docs/agent-customization/mcp-servers), use **MCP: Add Server**, select **Command (stdio)** and supply the appropriate launch command with absolute paths. Choose a user-level configuration on the receiving computer. Restart or reconnect your client, then confirm that six tools appear. To disconnect, remove only this entry and restart the client.
 
 ## What to ask
 
@@ -49,6 +49,7 @@ In [VS Code](https://code.visualstudio.com/docs/agent-customization/mcp-servers)
 |---|---|
 | `station_status` | “How many approvals are pending, held and completed on this station?” |
 | `serial_status` | “Check the local state for DEMO-001.” |
+| `intake_profiles` | “Which Unitree and AgiBot models and computers are listed for intake?” |
 | `g1_intake` | “Which G1 computer can I use and what checks come first?” |
 | `validate_manifest` | “Check the five proposed fields below for format, model conflicts and a duplicate unit ID.” |
 | `operator_handoff` | “Prepare a receiving checklist for DEMO-001 and tell me what remains unverified.” |
@@ -81,9 +82,9 @@ The server checks folder and file metadata in the current user's private `~/.rob
 | `review` | Records conflict, or a card lacks a completion record. Recheck after any active job finishes. |
 | `unavailable` | The queue is missing, inaccessible, changing or unsafe to inspect. Check the local station and private permissions. |
 
-**MCP reports `staged` for both staged and tested units with matching card files.** It ignores the contents of the handoff record. In the signed-in hub, check **Activity → Tested** for the historical result and **Connected robots** for current eligibility. A stage-only manual install, imported approval or USB install skips the automatic hotspot test.
+**MCP reports `staged` for both staged and tested units with matching card files.** It ignores the contents of the handoff record. In the signed-in hub, check **Activity → Tested** for the historical result and **Paired robots** for current eligibility. A stage-only manual install, imported approval or USB install skips the automatic hotspot test.
 
-Only an operator in the hub can run [**Prepare for customer**](HANDOFF.md#prepare-for-customer) on a fresh, eligible computer paired over direct Ethernet. The snapshot cannot verify a running worker, hardware, a live hotspot, a customer claim or shipment readiness. Use a dedicated pilot for end-to-end qualification. Leave sale units unclaimed. Customers enter [their own machine credentials](README.md#customer-setup) in the browser portal.
+An authorized operator can [prepare a robot](HANDOFF.md#ethernet-shortcut) in the hub or via the station script over direct Ethernet. The snapshot cannot verify a running worker, hardware, a live hotspot, a customer claim or shipment readiness. Use a dedicated pilot for end-to-end qualification. Leave sale units unclaimed. Customers enter [their own machine credentials](README.md#customer-setup) in the browser portal.
 
 ## Compatibility
 

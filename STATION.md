@@ -1,9 +1,9 @@
-# Receiving station · 1.4.0
+# Receiving station · 1.5.0
 
 Use the local station when a supplier or your IT team has already authorized SSH access to each development computer. Choose a route before installing.
 
-- **Direct G1 setup** — [Qualify the computer](#qualify-the-computer) and set up [Ethernet and SSH trust](G1.md#connect-by-cable). Use **Prepare G1 EDU** or **Prepare G1-D** under **Customer setup**. The [station script](HANDOFF.md#ethernet-shortcut) runs the same checks. Neither route needs a prior pairing.
-- **Other qualified computers** — Pair in **Connected robots** using **More options → Check a computer → Pair only**. Then use [**Prepare for customer**](HANDOFF.md#prepare-for-customer) over direct Ethernet. Pairing installs nothing.
+- **Direct Ethernet** — [Qualify the computer](#qualify-the-computer) and [configure trusted SSH access](HANDOFF.md#ethernet-shortcut). In **Install Viam**, match the manufacturer, model, computer and wired IP. Click **Prepare robot**. The station script runs the same checks.
+- **Pair first** — Use **Pair robot → Pair only** to save a verified computer. Check its identity in **Paired robots**. Select **Prepare robot** on a fresh eligible computer over direct Ethernet.
 - **Staging only** — Import approvals, use the command-line queue below, choose **Send standard set** or **Send to robot**, or run [Robot-Setup.zip](HANDOFF.md#offline-hotspot-installer) on PC2. These routes skip the automatic hotspot test. The hub preserves existing installs.
 
 The Ethernet workflow briefly uses PC2 Wi-Fi for the hotspot. PC2 starts a recovery timer, checks the local portal, stops the test agent and verifies Wi-Fi restoration. The station rechecks the unclaimed computer over Ethernet. After a pass, setup can start on the next boot. The station does not reboot the robot or request a Viam account.
@@ -13,7 +13,7 @@ The Ethernet workflow briefly uses PC2 Wi-Fi for the hotspot. PC2 starts a recov
 1. [Set up the station](HANDOFF.md#set-up-a-station-once) and sign in locally. Use a controlled Mac or Linux computer with OpenSSH. The portable kit also requires Python 3.10+.
 2. Get a trusted inventory export for [qualified computers](#qualify-the-computer). Choose **Import approved robots** and select one or more private JSON files. Each file can hold a single station job or an array of jobs. Import **1–100 robots, at most 512 KiB total**, across all files. Split larger batches. Serials, device IDs and SSH host keys must be unique across the batch and existing jobs.
 3. Compare the preview with the receiving record. Check each serial, model, SSH account, host, local key, device ID, Wi-Fi adapter and public key fingerprint. Check the count on the **Queue** button and confirm only the computers you authorize for installation. A reachable computer can start immediately.
-4. Keep the station awake and running. The worker checks pending jobs every 30 seconds. Connect each approved computer to the receiving network. Once **Staged**, choose **Save private card** and arrange [separate hotspot verification](HANDOFF.md#before-any-shipment).
+4. Keep the station awake and running. The worker checks pending jobs every 30 seconds. Connect each approved computer to the receiving network. Once **Staged**, choose **Download card** and arrange [separate hotspot verification](HANDOFF.md#before-any-shipment).
 
 The queue belongs to this station. Signing out leaves approved jobs active. To run after closing the dashboard, use the [optional macOS login worker](README.md#background-processing-on-macos). Use one persistent worker per queue.
 
@@ -92,7 +92,7 @@ Station files live in `~/.robostore-viam`. A changed SSH host key stops installa
 
 **Stage-only hotspot installs** leave the current connection alone. If Wi-Fi is connected, the installer records a hash of the active NetworkManager profile UUID. On later unclaimed boots with that profile active, the guard keeps the agent dormant. A disconnected radio has no such protection.
 
-**Prepare for customer** uses the on-device test result as its startup condition. After a pass, even a boot on factory Wi-Fi can start provisioning. Interactive tests never run in the queue worker. Follow the [pilot and shipment checks](HANDOFF.md#before-any-shipment) away from the factory network.
+**Prepare robot** uses the on-device test result as its startup condition. After a pass, even a boot on factory Wi-Fi can start provisioning. Interactive tests never run in the queue worker. Follow the [pilot and shipment checks](HANDOFF.md#before-any-shipment) away from the factory network.
 
 ## Inventory system integration
 

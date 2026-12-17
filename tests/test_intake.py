@@ -109,6 +109,91 @@ class IntakeTests(unittest.TestCase):
             with self.subTest(info=info), self.assertRaises(ValueError):
                 intake.validate(JOB, {**INFO, **info})
 
+    def test_preset_roles_on_fresh_companions_and_development_computers(self):
+        common = dict(INFO, hostname="ubuntu", identity_source="machine-id", pc2_ethernet=False)
+        for preset in intake.MODEL_PRESETS:
+            for profile in preset["profiles"]:
+                model = preset["model"]
+                job = dict(JOB, profile=profile, model=preset["brand"] + " " + model)
+                if profile == "h2-plus-pc2":
+                    computers = [INFO]
+                elif profile == "unitree-dev" and model in ("G1 EDU", "G1-D"):
+                    computers = [dict(common, arch="aarch64", board_model="NVIDIA Jetson Orin NX",
+                                      pc2_ethernet=True, identity_source="jetson-serial")]
+                else:
+                    computers = [dict(common, arch=arch) for arch in ("aarch64", "x86_64")]
+                for info in computers:
+                    with self.subTest(model=job["model"], role=profile, arch=info["arch"]):
+                        self.assertEqual(intake.validate(job, info)["interface"], "wlan0")
+                        self.assertEqual(intake.canonical_model(job["model"]), model)
+                        settings = intake.defaults(job, customer=True)["network_configuration"]
+                        self.assertEqual(settings["manufacturer"], preset["brand"])
+        for profile in ("unitree-dev", "agibot-dev"):
+            intake.validate(dict(JOB, model="A2", profile=profile), common)
+        for model in ("G1-D", "G1 EDU"):
+            with self.assertRaises(ValueError):
+                intake.validate(dict(JOB, profile="unitree-dev", model=model), common)
+
+    def test_model_labels_cannot_override_host_role_identity_or_brand(self):
+        info = dict(INFO, hostname="ubuntu", identity_source="machine-id", pc2_ethernet=False)
+        for profile, model in (("unitree-dev", "G2"), ("unitree-dev", "AgiBot A2"),
+                               ("unitree-companion", "G1 Max"), ("agibot-companion", "G1-D"),
+                               ("agibot-dev", "G1 EDU"), ("agibot-dev", "C5"), ("unitree-dev", "Z1"),
+                               ("agibot-dev", "Unitree A2"), ("agibot-dev", "H2"),
+                               ("agibot-companion", "Go2-W"), ("unitree-companion", "X-2 Ultra"),
+                               ("unitree-companion", "Agibot Mystery"), ("agibot-dev", "G2 PC1-12"),
+                               ("unitree-dev", "G1"), ("unitree-dev", "H2+"),
+                               ("agibot-dev", "X2 Ultra"), ("agibot-dev", "Genie A3"),
+                               ("agibot-dev", "G2 Future"), ("unitree-dev", "H1 Pilot"),
+                               ("agibot-dev", "G2 X2"), ("unitree-dev", "Go2 Controller")):
+            with self.subTest(profile=profile, model=model), self.assertRaises(ValueError):
+                intake.validate_hardware(dict(JOB, model=model, profile=profile), info)
+        job = dict(JOB, model="G2", profile="agibot-dev")
+        for host in ("unitree", "agibot-x2", "agibot-a3-pc2", "agibot-G2PC1",
+                     "agibot-g2-pc_1-01", "motioncontroller", "sport", "mcu", "mdu", ""):
+            with self.subTest(host=host), self.assertRaises(ValueError):
+                intake.validate_hardware(job, dict(info, hostname=host))
+        for changes in (dict(arch="armv7l"), dict(identity_source="jetson-serial"),
+                        dict(identity_source="none"), dict(device_id="123456abcdee"),
+                        dict(board_model="Unitree H1"), dict(board_model="AgiBot X2"),
+                        dict(board_model="G2 motion controller"), dict(pc2_ethernet=True)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                intake.validate_hardware(job, dict(info, **changes))
+        self.assertTrue(intake.validate(job, dict(info, hostname="agibot-g2-pc10"))["ap"])
+
+    def test_new_model_needs_a_separate_companion_and_g1d_needs_positive_evidence(self):
+        info = dict(INFO, hostname="bench", identity_source="machine-id", pc2_ethernet=False)
+        for brand in ("unitree", "agibot"):
+            job = dict(JOB, model=brand + " Future-27", profile=brand + "-companion")
+            self.assertTrue(intake.validate(job, info)["ap"])
+            with self.assertRaisesRegex(ValueError, "companion"):
+                intake.validate(dict(job, profile=brand + "-dev"), info)
+            for host in ("pc2", "robotpc-2-01", "platform-pc1"):
+                with self.assertRaises(ValueError):
+                    intake.validate(job, dict(info, hostname=host))
+        g1d = dict(JOB, model="G1-D", profile="unitree-companion")
+        self.assertTrue(intake.validate(g1d, info)["ap"])
+        for changes in (dict(hostname="unitree-g1d"), dict(identity_source=None),
+                        dict(identity_source="jetson-serial"), dict(pc2_ethernet=None)):
+            with self.assertRaises(ValueError):
+                intake.validate(g1d, dict(info, **changes))
+        with self.assertRaises(ValueError):
+            intake.validate(dict(JOB, model="H2", profile="unitree-dev"), INFO)
+        with self.assertRaises(ValueError):
+            intake.validate(dict(JOB, model="H2 Plus", profile="unitree-dev"), info)
+
+    def test_offline_native_staging_cannot_be_reused_as_tested_customer_handoff(self):
+        with patch("intake.present", return_value=True), patch("intake.verify") as verify:
+            verify.return_value = dict(mode="viam")
+            self.assertEqual(intake.stage(JOB, INFO, None, viam_only=True)[0], "already-staged")
+            for flags in ({}, dict(customer=True), dict(customer=True, viam_only=True)):
+                with self.assertRaises(ValueError):
+                    intake.stage(JOB, INFO, None, **flags)
+            for previous in ({}, dict(mode="customer")):
+                verify.return_value = previous
+                with self.assertRaisesRegex(ValueError, "different"):
+                    intake.stage(JOB, INFO, None, viam_only=True)
+
     def test_wrong_role_or_untrusted_identifiers(self):
         for job in (dict(serial="../../etc"), dict(interface="wlan0\nExecStart"), dict(profile="pc1"),
                     dict(model="Other"), dict(profile="unitree-dev"), dict(model="X2", profile="agibot-dev")):

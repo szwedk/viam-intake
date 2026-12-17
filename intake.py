@@ -18,7 +18,8 @@ import zipfile
 
 import card
 import guard
-from receive_g1 import device_identity, g1_d_host, hardware_fields, validate_g1
+from receive_g1 import (MODEL_PRESETS, canonical_model, check_brand, compact, device_identity,
+                        g1_d_host, hardware_fields, validate_g1, validate_profile)
 from release import VERSION, SHA, SOURCE_SHA, binary, digest
 
 PROFILES = ('h2-plus-pc2', 'unitree-dev', 'agibot-dev', 'unitree-companion', 'agibot-companion')
@@ -216,37 +217,53 @@ def inventory():
 
 
 def validate_hardware(job, info):
-    require(job['profile'] in PROFILES, 'An approved development PC or companion is required')
-    require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._+-]{0,39}', job['model']), 'Invalid model')
+    profile = job['profile']
+    require(profile in PROFILES, 'An approved development PC or companion is required')
     require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,47}', job['serial']), 'Invalid unit ID')
     require(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}', job['interface']), 'Invalid interface')
     require(re.fullmatch(r'[0-9a-f]{12}', job['device_id']) and job['device_id'] == info['device_id'],
             'Device ID mismatch. Verify the computer before enrolling.')
     require(info['arch'] in SHA, 'Unsupported Linux architecture')
-    profile = job['profile']
-    model = re.sub('[^a-z0-9+]', '', job['model'].lower())
-    hostname = info['hostname'].lower().split('.')[0]
-    require(not re.search(r'(^|[-_])(pc[-_]?1|mcu|mdu|motion|controller|sport)([-_]|$)', hostname),
-            'Platform or motion computer excluded')
-    is_g1_d = model in ('g1d', 'unitreeg1d')
-    if is_g1_d or g1_d_host(hostname):
-        require(profile == 'unitree-dev' and is_g1_d, 'G1-D requires its own Unitree development PC2 profile')
+    host = info.get('hostname')
+    require(isinstance(host, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,252}', host),
+            'Invalid computer name. Verify the development computer.')
+    hostname = host.lower().split('.')[0]
+    board = info.get('board_model', '')
+    require(isinstance(board, str), 'Invalid development board information.')
+    identity = info.get('identity_source')
+    require(identity in (None, 'machine-id', 'jetson-serial'), 'Unrecognized computer identity.')
+    is_pc2 = info.get('pc2_ethernet')
     if profile.endswith('-companion'):
-        require(hostname != 'unitree-h2-pc2' and not info.get('pc2_ethernet'),
+        require(not is_pc2 and identity != 'jetson-serial' and not g1_d_host(hostname)
+                and not any(re.search(r'pc[ ._-]*0*2(?!\d)', label, re.I) for label in (hostname, board)),
                 'Onboard PC2 detected. Verify the role and select the specific developer profile.')
+    validate_profile(profile, job['model'])
+    model = canonical_model(job['model'])
+    family = check_brand(profile, job['model'])
+    for label in (hostname, board):
+        observed = check_brand(profile, label)
+        require(not observed or observed == family, 'Computer and model disagree. Verify the target.')
+    if profile.endswith('-companion'):
+        if model == 'G1-D':
+            require(identity == 'machine-id' and is_pc2 is False,
+                    'G1-D requires an independently verified companion or its Jetson development PC2.')
+        return
+    if g1_d_host(hostname):
+        require(profile == 'unitree-dev' and model == 'G1-D',
+                'G1-D requires its own Unitree development PC2 profile')
+    if is_pc2 or family == 'g1' or identity == 'jetson-serial':
+        require(profile == 'unitree-dev' and model in ('G1 EDU', 'G1-D'),
+                'Only a verified G1 EDU or G1-D PC2 supports onboard G1 intake')
+        require(identity != 'machine-id', 'Jetson PC2 hardware identity required.')
+        validate_g1(info, model, hardware_only=True)
+        return
     if profile == 'h2-plus-pc2':
-        require(model in ('h2plus', 'h2+') and info['arch'] == 'x86_64'
-                and 'i7-' in info['cpu'].lower() and hostname == 'unitree-h2-pc2',
+        require(info['arch'] == 'x86_64' and re.search(r'\bi7-\d', info.get('cpu', ''), re.I)
+                and hostname == 'unitree-h2-pc2',
                 'H2 Plus requires the verified Intel i7 PC2 user-development computer')
-    if profile.endswith('-dev'):
-        if info.get('pc2_ethernet') or model.startswith(('unitreeg1', 'g1')) or re.search(r'(^|[-_])g1([-_]|$)', hostname):
-            require(profile == 'unitree-dev' and (is_g1_d or model in ('g1edu', 'unitreeg1edu')),
-                    'Only a verified G1 EDU or G1-D PC2 supports onboard G1 intake')
-            validate_g1(info, 'G1-D' if is_g1_d else 'G1 EDU', hardware_only=True)
-        require('h2plus' not in model and 'h2+' not in model and 'h2' not in hostname,
+    else:
+        require(compact(hostname) != 'unitreeh2pc2' and 'h2plus' not in compact(hostname),
                 'Use the specific H2 Plus PC2 profile')
-        require(not re.search(r'(?:agibot)?(?:x2|a3)', model),
-                'Use a dedicated companion for this restricted model')
 
 
 def validate(job, info):
@@ -374,7 +391,7 @@ def verify(job, arch):
         require(not path.is_symlink() and path.stat().st_uid == 0 and
                 path.stat().st_mode & 0o777 == expected['mode'] and
                 digest(path.read_bytes()) == expected['sha256'], 'Staged file changed: ' + path.name)
-    if r.get('mode') == 'customer':
+    if r.get('mode') in ('customer', 'viam'):
         verify_customer_defaults(job, r)
     require(digest((VIAM / 'bin/viam-agent').read_bytes()) == SHA[arch], 'Installed agent changed')
     require(run('systemctl', 'is-enabled', 'viam-agent.service') == 'enabled', 'Agent is not enabled')
@@ -386,13 +403,15 @@ def verify(job, arch):
     return r
 
 
-def stage(job, info, bundle, *, customer=False):
+def stage(job, info, bundle, *, customer=False, viam_only=False):
+    """Use Viam branding for offline handoff without claiming a live Ethernet test."""
+    require(not (customer and viam_only), 'Select one handoff mode.')
+    mode = 'customer' if customer else 'viam' if viam_only else None
     adapter = validate(job, info)
     arch = info['arch']
     if present(RECEIPT):
         existing = verify(job, arch)
-        require((existing.get('mode') == 'customer') == customer,
-                'Existing installation uses a different handoff mode.')
+        require(existing.get('mode') == mode, 'Existing installation uses a different handoff mode.')
         return 'already-staged', existing
     require(not info['has_viam'] and not any(present(x) for x in (STATE, DROPIN, SERVICE)),
             'Existing Viam installation or partial setup. Left untouched.')
@@ -404,7 +423,7 @@ def stage(job, info, bundle, *, customer=False):
         require(re.fullmatch(r'[a-fA-F0-9-]{36}', current), 'Cannot identify current Wi-Fi connection')
         protected = digest(current.encode())
     data = binary(arch, bundle)
-    cfg = defaults(job, customer=customer)
+    cfg = defaults(job, customer=customer or viam_only)
     net = cfg['network_configuration']
     page = card.render(job['model'], job['serial'], net['hotspot_ssid'], net['hotspot_password'])
     cache = VIAM / 'cache' / f'viam-agent-factory-{arch}'
@@ -423,8 +442,8 @@ def stage(job, info, bundle, *, customer=False):
     receipt = dict(job=job, agent_version=VERSION, agent_sha256=SHA[arch], ssid=net['hotspot_ssid'],
                    factory_wifi_guard=bool(protected), files={
                        str(p): dict(sha256=digest(buf), mode=mode) for p, (buf, mode) in files.items()})
-    if customer:
-        receipt['mode'] = 'customer'
+    if mode:
+        receipt['mode'] = mode
     return 'staged', publish_install(files, cache, RECEIPT, receipt, lambda: verify(job, arch))
 
 
@@ -526,6 +545,8 @@ def main():
         for field in ('model', 'serial', 'interface', 'device-id'):
             command.add_argument('--' + field, required=True)
     install.add_argument('--export-card', action='store_true', help='Private station pipe only')
+    install.add_argument('--viam-only', action='store_true',
+                         help='Stage the native Viam hotspot and private card without a live test')
     args = parser.parse_args()
     os.environ.update(LC_ALL='C', PATH='/usr/sbin:/usr/bin:/sbin:/bin', SYSTEMD_PAGER='cat')
     try:
@@ -547,7 +568,7 @@ def main():
                     result['card_html'] = CARD.read_text()
                 print(json.dumps(result))
                 return
-            status, receipt = stage(job, inventory(), bundle)
+            status, receipt = stage(job, inventory(), bundle, viam_only=args.viam_only)
             result = dict(status=status, ssid=receipt['ssid'], factory_wifi_guard=receipt['factory_wifi_guard'],
                           agent=VERSION, card_path=str(CARD))
             if args.export_card:

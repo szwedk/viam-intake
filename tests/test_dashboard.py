@@ -268,6 +268,82 @@ class DashboardTests(unittest.TestCase):
         self.request(path, {"model": "G1-D"}, status=409)
         self.assertEqual(self.request(path, fields)["serial"], self.customer_job["serial"])
 
+    def test_ethernet_intake_all_preset_roles_and_other_models(self):
+        import intake
+        path, _ = self.prepare_fixture()
+        self.request("/api/intake-options", {}, headers={"X-Intake-Session": "wrong"}, status=403)
+        choices = self.request("/api/intake-options", {})
+        self.assertEqual(choices["g1_host"], receive_g1.PC2_ADDRESS)
+        rows = choices["models"]
+        self.assertEqual(rows, list(receive_g1.MODEL_PRESETS))
+        self.assertEqual({p["brand"] for p in rows}, {"Unitree", "AgiBot"})
+        for brand in ("Unitree", "AgiBot"):
+            rows.append(dict(brand=brand, model="New Model 55", profiles=[brand.lower()+"-companion"]))
+        number = 0
+        for entry in rows:
+            for role in entry["profiles"]:
+                number += 1
+                model = entry["model"]
+                with self.subTest(brand=entry["brand"], model=model, profile=role):
+                    pin = manifest_job(number)["host_key"]
+                    self.pin.return_value = pin
+                    host = "192.168.45.17"
+                    device = f"{number:012x}"
+                    info = dict(self.customer_before, device_id=device, identity_source="machine-id",
+                                pc2_ethernet=False, board_model="", hostname="linux-dev")
+                    if role == "unitree-dev" and model in ("G1 EDU", "G1-D"):
+                        info.update(pc2_ethernet=True, identity_source="jetson-serial",
+                                    board_model="NVIDIA Jetson Orin NX")
+                        host = receive_g1.PC2_ADDRESS
+                    elif role == "h2-plus-pc2":
+                        info.update(hostname="unitree-h2-pc2", arch="x86_64", cpu="Intel Core i7-1355U")
+                    serial = "ID-" + device.upper()
+                    ssid = intake.customer_ssid_prefix(model) + device
+                    page = card.render(model, serial, ssid, SECRET)
+                    reply = dict(self.customer_report, device_id=device, ssid=ssid, card_html=page)
+                    after = dict(info, agent_enabled=True, has_viam=True, customer_ready=True,
+                                 customer_staged=True, staged_hotspot=True, agent_version=release.VERSION)
+                    self.remote.reset_mock()
+                    self.remote.side_effect = [info, reply, after]
+                    fields = dict(model=model, profile=role, host=host)
+                    result = self.request(path, fields)
+                    self.assertEqual((result["serial"], result["status"], result["unclaimed"]),
+                                     (serial, "customer-ready", True))
+                    self.pin.assert_called_with(host)
+                    first, transfer, last = self.remote.call_args_list
+                    self.assertEqual(first.kwargs, {"probe":True, "wired":True})
+                    self.assertEqual(last.kwargs, first.kwargs)
+                    self.assertEqual(transfer.kwargs, {"customer": True})
+                    self.assertEqual(transfer.args[1], self.console.offline)
+                    self.assertEqual(last.args[0], transfer.args[0])
+                    for k, value in dict(fields, device_id=device, host_key=pin).items():
+                        self.assertEqual(transfer.args[0][k], value)
+                    self.assertEqual((self.root/"cards"/(serial+".html")).read_text(), page)
+        self.assertEqual(len(app.job_labels(self.root)), number)
+
+    def test_invalid_cross_brand_unknown_or_unrouted_target_never_reaches_ssh(self):
+        path, _ = self.prepare_fixture()
+        target = dict(host="192.168.5.2", profile="agibot-dev", model="G2")
+        for changed in (dict(model="A3"), dict(model="X2 EDU"), dict(model="G1 EDU"),
+                        dict(model="Go2"), dict(model="Unapproved"), dict(model="PC1"),
+                        dict(profile="unitree-companion"), dict(profile="not-a-role"),
+                        dict(model="G2", user="root"), dict(host="8.8.8.8"), dict(host=""),
+                        dict(host="example.invalid"), dict(host="127.0.0.1"), dict(host="0.0.0.0"),
+                        dict(host="10.0.0.1 -X"), dict(host=None), dict(model=[])):
+            with self.subTest(changed=changed):
+                self.request(path, dict(target, **changed), status=409)
+        self.pin.assert_not_called()
+        with patch.object(station, "cable_interface", side_effect=station.Rejected("Not wired")):
+            self.request(path, target, status=409)
+        self.remote.assert_not_called()
+
+    def test_explicit_profile_refuses_a_paired_key_on_another_device(self):
+        path, fields = self.prepare_fixture(paired=True)
+        self.remote.return_value = dict(self.customer_before, device_id="abc123000111")
+        self.request(path, dict(fields, profile="unitree-dev", host=receive_g1.PC2_ADDRESS), status=409)
+        self.assertEqual(self.remote.call_count, 1)
+        self.assertEqual(app.job_labels(self.root), [])
+
     def test_one_action_requires_valid_label_profile_and_trust(self):
         path = "/api/prepare-customer"
         fields = {"model": "G1-D"}

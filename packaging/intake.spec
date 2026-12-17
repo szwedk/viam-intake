@@ -46,7 +46,7 @@ exe = EXE(pyz, analysis.scripts, [], exclude_binaries=True,
 folder = COLLECT(exe, analysis.binaries, analysis.datas, name=name, upx=False)
 app = BUNDLE(
     folder, name=name + '.app', icon=str(art / 'Intake.icns'),
-    bundle_identifier='com.robostore.intake', version=os.environ.get('INTAKE_VERSION', '1.4.0'),
+    bundle_identifier='com.robostore.intake', version=os.environ.get('INTAKE_VERSION', '1.5.0'),
     info_plist={
         'CFBundleVersion': os.environ.get('INTAKE_BUILD', '1'),
         'LSBackgroundOnly': False, 'LSUIElement': True, 'NSHighResolutionCapable': True,

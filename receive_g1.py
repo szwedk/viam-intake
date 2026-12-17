@@ -1,4 +1,4 @@
-"""Local G1 EDU setup and shared G1 EDU / G1-D hardware checks."""
+"""Local G1 EDU setup and shared, dependency-free model and PC2 checks."""
 import hashlib
 import json
 import os
@@ -13,6 +13,93 @@ BUNDLE = "RoboStore-Viam-offline.pyz"
 CARD = "/var/lib/robostore-viam/customer-card.html"
 ORIN_NX = re.compile(r"\bOrin[ _-]+NX\b", re.I)
 PC2_ADDRESS = "192.168.123.164"
+
+# These are intake choices, not evidence of board access. The operator must
+# independently approve each development host or separate companion computer.
+_PRODUCTS = {
+    "Unitree": ("G1 EDU", "G1-D", "G1", "G1-A", "G1-Comp", "G1-Boxing",
+                "H2 Plus", "H2", "H2-A", "H2-D", "H2-X", "H1", "H1-2",
+                "R1", "R1-A", "R1-A-D", "Go2", "Go2-W", "Go1", "As2", "As2-W",
+                "A2", "A2-W", "A1", "B2", "B2-W", "B1", "AlienGo", "Z1"),
+    "AgiBot": ("G2", "G1", "G1 Max", "X2", "X2 EDU", "X2 Ultra", "X1",
+               "D1 Max", "D1 MaxPro", "D1 Pro", "D1 Edu", "D1 Ultra",
+               "A2", "A2 Ultra", "A3", "A3 Ultra", "C5"),
+}
+
+
+def _profiles(brand, model):
+    companion = brand.lower() + "-companion"
+    if (model.startswith(("G1", "X2", "A3")) and model not in ("G1 EDU", "G1-D")
+            or model in ("Z1", "X1", "C5")):
+        return [companion]
+    development = "h2-plus-pc2" if model == "H2 Plus" else brand.lower() + "-dev"
+    return [development, companion]
+
+
+MODEL_PRESETS = tuple(dict(brand=brand, model=model, profiles=_profiles(brand, model))
+                      for brand, models in _PRODUCTS.items() for model in models)
+_CANONICAL = {row["model"].lower().replace(" ", "").replace("-", ""): row["model"]
+              for row in MODEL_PRESETS}
+_CANONICAL["h2+"] = "H2 Plus"
+_FAMILIES = {brand: {model.lower().split()[0].split("-")[0] for model in models}
+             for brand, models in _PRODUCTS.items()}
+_FAMILY = re.compile(r"(?:^|[^a-z0-9]|unitree|agibot)(" +
+                     "|".join(sorted(set.union(*_FAMILIES.values()))) + r")(?!\d)", re.I)
+
+
+def compact(label):
+    return re.sub("[^a-z0-9+]", "", label.lower())
+
+
+def canonical_model(model):
+    """Normalize known labels for display. Check brand before dropping its prefix."""
+    return _CANONICAL.get(re.sub("^(unitree|agibot)", "", compact(model)), model)
+
+
+def check_brand(profile, label):
+    """Reject contradictory evidence. A matching name alone never qualifies a PC."""
+    brand = "AgiBot" if profile.startswith("agibot-") else "Unitree"
+    name = compact(label)
+    # Treat G-1 and X_2 as the same family as G1 and X2, but keep token
+    # boundaries between models and numeric suffixes (e.g. PC1-02 vs PC10).
+    normalized = re.sub(r"([a-z])[ ._-]+(?=\d)", r"\1", label.lower())
+    families = set(_FAMILY.findall(normalized))
+    if (any(other.lower() in name for other in _PRODUCTS if other != brand)
+            or not families <= _FAMILIES[brand]):
+        raise ValueError("Manufacturer or model conflicts with the selected profile.")
+    if len(families) > 1:
+        raise ValueError("Conflicting product families. Verify the model and computer.")
+    if re.search(r"pc0*1(?!\d)", normalized) or re.search(r"motion|controller|mcu|mdu|sport", name):
+        raise ValueError("Platform or motion computer excluded.")
+    return next(iter(families), "")
+
+
+def validate_profile(profile, model):
+    """Validate requested role before any device is contacted. Never authorize by name."""
+    if profile not in ("unitree-dev", "agibot-dev", "unitree-companion",
+                       "agibot-companion", "h2-plus-pc2"):
+        raise ValueError("An approved development PC or companion is required.")
+    if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._+-]{0,39}", model):
+        raise ValueError("Invalid model.")
+    family = check_brand(profile, model)
+    brand = "AgiBot" if profile.startswith("agibot-") else "Unitree"
+    canonical = canonical_model(model)
+    # A2 and G1 exist under both manufacturers. Only the exact variants
+    # belonging to the selected manufacturer may use their listed routes.
+    if canonical in _CANONICAL.values() and canonical not in _PRODUCTS[brand]:
+        raise ValueError("Manufacturer or model conflicts with the selected profile.")
+    if profile.endswith("-companion"):
+        return
+    if profile == "h2-plus-pc2":
+        if canonical != "H2 Plus":
+            raise ValueError("The H2 Plus PC2 profile requires model H2 Plus.")
+        return
+    if family == "g1" and canonical not in ("G1 EDU", "G1-D"):
+        raise ValueError("Only a verified G1 EDU or G1-D PC2 supports onboard G1 intake.")
+    if re.search(r"h2(?:plus|\+)", compact(model)):
+        raise ValueError("Use the specific H2 Plus PC2 profile.")
+    if canonical not in _PRODUCTS[brand] or profile not in _profiles(brand, canonical):
+        raise ValueError("Use an approved separate companion for this model.")
 
 
 def tree_value(field):

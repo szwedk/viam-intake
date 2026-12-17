@@ -18,6 +18,9 @@ import urllib.request
 import webbrowser
 import zipfile
 
+if __name__ == '__main__' and sys.flags.isolated and not getattr(sys, 'frozen', False):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import intake_mcp
 import receive_g1
 import station
@@ -27,7 +30,7 @@ WEB = BASE / 'web'
 OFFLINE = BASE / 'dist' / receive_g1.BUNDLE
 ONLINE = BASE / 'dist/RoboStore-Viam.pyz'
 PORT = 8731
-VERSION = '1.4.0'
+VERSION = '1.5.0'
 MIME = {'.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
         '.woff2': 'font/woff2', '.css': 'text/css', '.html': 'text/html',
         '.js': 'application/javascript', '.txt': 'text/plain'}
@@ -68,10 +71,17 @@ def auto_kit(offline):
         out.writestr('Robot-Setup/dist/' + OFFLINE.name + '.sha256',
                      f'{hashlib.sha256(offline).hexdigest()}  {OFFLINE.name}\n')
         out.writestr('Robot-Setup/START-HERE.txt',
-                     'Keep the robot parked. Check the physical model and authorized development PC2.\n'
-                     'Open a terminal in this extracted folder on PC2. Never run on a controller.\n'
+                     'Park the robot. On the approved Linux development PC2 or companion only,\n'
+                     'open this folder in a terminal. Never install on a motion controller.\n'
+                     'For automatic hotspot testing, use the station over Ethernet before staging.\n'
+                     'Local staging examples (choose one matching your hardware)\n'
                      'G1 EDU (Orin NX) or H2 Plus (Intel i7)   bash Receive.sh\n'
                      'G1-D (Orin NX)   bash Receive.sh --g1-d\n'
+                     'AgiBot G2 development computer   bash Receive.sh --profile agibot-dev --model G2\n'
+                     'AgiBot X2 companion   bash Receive.sh --profile agibot-companion --model X2\n'
+                     'Standard Unitree G1 companion   bash Receive.sh --profile unitree-companion --model G1\n'
+                     'Other models   bash Receive.sh --profile PROFILE --model "MODEL"\n'
+                     'Use a verified profile from the station guide. This route skips the hotspot test.\n'
                      'Print the private card in ~/RoboStore-Cards/. For direct root installs use\n'
                      '/var/lib/robostore-viam/customer-card.html. Remove factory access before shipping.\n')
     return data.getvalue()
@@ -457,6 +467,9 @@ class Handler(BaseHTTPRequestHandler):
                 result = dict(jobs=job_labels(c.root), busy=c.active, fault=c.fault, watching=watching)
             elif self.path == '/api/import':
                 result = c.import_jobs(fields, token)
+            elif self.path == '/api/intake-options':
+                import prepare_customer
+                result = prepare_customer.options()
             elif self.path == '/api/prepare-customer':
                 import prepare_customer
                 result = prepare_customer.prepare(c, fields, token)
@@ -603,6 +616,7 @@ def main():
         import card
         import prepare_customer
         assert intake.validate and card.render and prepare_customer.prepare and (WEB/'index.html').read_bytes()
+        assert {row['brand'] for row in prepare_customer.options()['models']} == {'Unitree', 'AgiBot'}
         checked(ONLINE)
         offline = checked(OFFLINE)
         with zipfile.ZipFile(io.BytesIO(auto_kit(offline))) as z:

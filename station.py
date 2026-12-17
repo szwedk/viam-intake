@@ -187,8 +187,8 @@ def trusted_cable_key(host):
                     and (e[0] == host or e[0].startswith("|1|")) and e[1] == "ssh-ed25519"}
             if len(pins) == 1:
                 return pins.pop()
-            if len(pins) > 1 and host == "192.168.123.164":
-                # Many approved PC2s share this cable address. Select only among
+            if len(pins) > 1 and (link_local(host) or ipaddress.IPv4Address(host).is_private):
+                # Many approved computers share a cable address. Select only among
                 # existing pins. SSH independently enforces that exact key on every call.
                 cable_interface(host)
                 offered = subprocess.run(["/usr/bin/ssh-keyscan", "-T", "4", "-t", "ed25519", host],
@@ -200,7 +200,7 @@ def trusted_cable_key(host):
                         return key
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
-    raise Rejected("No unique trusted PC2 host key. Verify the key locally or use the direct installer.")
+    raise Rejected("No matching trusted SSH key. Verify the computer’s key in known_hosts.")
 
 
 def run_remote(job, bundle, *, probe=False, agent_only=False, customer=False, wired=False):

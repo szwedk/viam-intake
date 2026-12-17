@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import intake_mcp as mcp
+import receive_g1
 import station
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,13 +53,20 @@ class IntakeMCPTests(unittest.TestCase):
         queue = home / ".robostore-viam"
         station.publish(queue / "done" / "DEMO-01.json", CANARY)
         station.publish(queue / "cards" / "DEMO-01.html", CANARY)
+        # A client may launch from a directory outside the trusted release.
+        (home / "receive_g1.py").write_text("raise RuntimeError('untrusted module')\n")
+        messages = [invoke("operator_handoff", serial="DEMO-01"), invoke("intake_profiles", 2),
+                    invoke("validate_manifest", 3, **dict(SAMPLE, serial="DEMO-02", model="G2", profile="agibot-dev"))]
         result = subprocess.run(
-            [sys.executable, "-B", "-S", str(kit / "app.py"), "--mcp"],
-            input=json.dumps(invoke("operator_handoff", serial="DEMO-01")) + "\n",
+            [sys.executable, "-I", "-B", "-S", str(kit / "app.py"), "--mcp"],
+            input="".join(json.dumps(message) + "\n" for message in messages),
             cwd=home, env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
             text=True, capture_output=True, check=True, timeout=10,
         )
-        handoff = json.loads(result.stdout)["result"]["structuredContent"]
+        handoff, guidance, validation = [json.loads(line)["result"]["structuredContent"]
+                                         for line in result.stdout.splitlines()]
+        self.assertTrue(validation["valid"])
+        self.assertEqual(set(guidance["roles"]), set(station.PROFILES))
         self.assertEqual(set(handoff), {"state", "card_present", "next_step", "handoff"})
         self.assertEqual(handoff["state"], "staged")
         self.assertTrue(handoff["card_present"])
@@ -79,7 +87,10 @@ class IntakeMCPTests(unittest.TestCase):
         self.assertEqual(responses[0]["error"]["code"], -32002)
         self.assertEqual(responses[1]["result"]["protocolVersion"], "2025-11-25")
         self.assertEqual(responses[2]["result"], {})
-        self.assertEqual(len(responses[3]["result"]["tools"]), 5)
+        self.assertEqual(responses[1]["result"]["serverInfo"]["version"], "1.5.0")
+        self.assertEqual({t["name"] for t in responses[3]["result"]["tools"]},
+                         {"station_status", "serial_status", "intake_profiles", "g1_intake",
+                          "validate_manifest", "operator_handoff"})
         self.assertEqual(responses[4]["result"]["structuredContent"]["counts"]["held"], 0)
 
     def test_discovery_and_read_only_contract(self):
@@ -96,6 +107,40 @@ class IntakeMCPTests(unittest.TestCase):
             self.assertFalse(set(item["inputSchema"]["properties"]) & set(station.TARGET))
         self.assertIn("unitree-companion", guide["result"]["structuredContent"]["G1"])
         self.assertIn("receive_g1.py", guide["result"]["structuredContent"]["G1 EDU"])
+
+    def test_profile_guidance_is_local_and_matches_manifest_policy(self):
+        # Neither a queue nor a live robot is needed to determine supported roles.
+        guidance, extra = self.exchange(invoke("intake_profiles"), invoke("intake_profiles", host=CANARY))
+        self.assertTrue(extra["result"]["isError"])
+        data = guidance["result"]["structuredContent"]
+        self.assertEqual(data["presets"], list(receive_g1.MODEL_PRESETS))
+        self.assertEqual(set(data["roles"]), set(station.PROFILES))
+        self.assertEqual({row["brand"] for row in data["presets"]}, {"Unitree", "AgiBot"})
+        pairs = [(row, profile) for row in data["presets"] for profile in station.PROFILES]
+        # Both brands have an A2 preset, so include its manufacturer explicitly.
+        messages = [invoke("validate_manifest", i, **dict(SAMPLE, model=row["brand"] + " " + row["model"],
+                                                            profile=profile))
+                    for i, (row, profile) in enumerate(pairs)]
+        replies = self.exchange(*messages)
+        self.assertEqual(len(replies), len(pairs))
+        for (row, profile), reply in zip(pairs, replies):
+            with self.subTest(model=row["model"], profile=profile):
+                allowed = profile in row["profiles"]
+                self.assertEqual(reply["result"]["structuredContent"]["valid"], allowed)
+                self.assertEqual(reply["result"]["isError"], not allowed)
+        with patch.object(mcp, "lookup", side_effect=AssertionError), \
+                patch.object(station, "run_remote", side_effect=AssertionError):
+            self.assertFalse(mcp.call(self.root.parent / "absent", "intake_profiles", {})["isError"])
+
+    def test_companion_fallback_and_restricted_models(self):
+        cases = [("AgiBot X2 Ultra", "agibot-dev", False), ("A3", "agibot-companion", True),
+                 ("G1", "unitree-dev", False), ("Unitree G1-D", "unitree-dev", True),
+                 ("G2", "unitree-dev", False), ("H2+", "h2-plus-pc2", True),
+                 (CANARY, "agibot-dev", False), (CANARY, "agibot-companion", True)]
+        replies = self.exchange(*(invoke("validate_manifest", i, **dict(SAMPLE, model=model, profile=profile))
+                                  for i, (model, profile, _) in enumerate(cases)))
+        self.assertEqual([r["result"]["structuredContent"]["valid"] for r in replies],
+                         [allowed for _, _, allowed in cases])
 
     def test_queue_is_metadata_only_and_handoff_is_redacted(self):
         for folder, filename in [

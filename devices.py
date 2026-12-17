@@ -83,11 +83,13 @@ def records(root):
         yield job, record["links"]
 
 
-def verified(job, links, seen, bundle):
+def verified(job, links, seen, bundle, *, wired_only=False):
     """Match MACs to transport hints, then verify host key and on-device ID independently."""
     import intake
     confirmed, options = {}, {}
     for mac, kind in links.items():
+        if wired_only and kind != "ethernet":
+            continue
         for host in seen.get(mac, []):
             if (host == job["host"] or kind not in options
                     or (options[kind] != job["host"] and station.link_local(options[kind]) and not station.link_local(host))):
@@ -97,7 +99,8 @@ def verified(job, links, seen, bundle):
     for kind, host in options.items():
         target = station.validate(dict(job, host=host))
         try:
-            info = station.run_remote(target, bundle, probe=True)
+            info = (station.run_remote(target, bundle, probe=True, wired=True) if wired_only else
+                    station.run_remote(target, bundle, probe=True))
             intake.validate_hardware(target, info)
             if not any(links.get(l["mac"]) == l["kind"] == kind and host in seen.get(l["mac"], [])
                        for l in info.get("links", [])):
@@ -116,6 +119,59 @@ def verified(job, links, seen, bundle):
     transport = " + ".join(names[k] for k in names if k in confirmed)
     display = (confirmed.get("wifi") or confirmed["ethernet"])[0]["host"]
     return target, info, transport, display
+
+
+def customer_state(root, match):
+    """A handoff can interrupt Wi-Fi. Only offer it over the paired Ethernet adapter."""
+    import intake
+    from release import VERSION
+    job, info, transport, _ = match
+
+    def blocked(detail):
+        return dict(enabled=False, status='blocked', detail=detail, hotspot_test=None)
+
+    if info.get('configured') is not False:
+        return blocked('Existing or unknown machine configuration. Customer handoff is locked.')
+    if info.get('server_process') is not False:
+        return blocked('Viam Server is running or its status could not be verified.')
+    if info.get('agent_state') != 'inactive':
+        return blocked('Check the existing Viam service before preparing this computer.')
+    staged = (info.get('has_viam') is True and info.get('staged_hotspot') is True
+              and info.get('agent_version') == VERSION and info.get('customer_staged') is True)
+    if info.get('has_viam') is not False and not staged:
+        return blocked('An existing installation is protected. Only a matching customer handoff can be retried.')
+    if staged and info.get('agent_enabled') is not True:
+        return blocked('The staged agent is no longer enabled for the next boot.')
+    if not staged and (info.get('customer_ready') or info.get('customer_staged')):
+        return blocked('An earlier handoff needs review on the computer.')
+    try:
+        adapter = intake.validate(job, info)
+    except (ValueError, TypeError, KeyError):
+        return blocked('Verify the approved hardware, AP-capable Wi-Fi and NetworkManager 1.30+.')
+    driver = adapter.get('driver')
+    if not isinstance(driver, str) or driver in ('', '--') or '8852bu' in driver.lower():
+        return blocked('This Wi-Fi driver is unverified for automatic hotspot tests.')
+    python = str(info.get('python_version', ''))
+    if not re.fullmatch(r'\d+\.\d+(?:\.\d+)?', python) or tuple(map(int, python.split('.')[:2])) < (3, 10):
+        return blocked('The native hotspot installer requires Python 3.10 or later.')
+    if info.get('hotspot_port_busy') is not False:
+        return blocked('Viam needs TCP port 80 for its setup page. Existing services are preserved.')
+    try:
+        if staged and station.confirmed_customer(root, job):
+            if info.get('customer_ready') is not True:
+                return blocked('The next-boot confirmation is missing on the computer. Review before shipping.')
+            return dict(enabled=False, status='customer-ready', hotspot_test='passed', serial=job['serial'],
+                        detail='Hotspot test passed. Ready for customer setup on next boot.')
+    except (ValueError, TypeError, KeyError, OSError, station.Rejected):
+        return blocked('The private setup card or its receipt changed. Review the local records.')
+    if transport not in ('Ethernet', 'Ethernet + Wi-Fi'):
+        return blocked('Connect this paired computer directly by Ethernet to test the hotspot.')
+    try:
+        station.cable_interface(job['host'])
+    except station.Rejected:
+        return blocked('Verify a direct Ethernet connection and refresh.')
+    return dict(enabled=True, status='pending', hotspot_test=None,
+                detail='Test the private hotspot over Ethernet and leave setup for the customer.')
 
 
 def describe(root, match):
@@ -149,17 +205,21 @@ def describe(root, match):
             actions.update(catalog.available(root, info["arch"]))
     actions["check"] = "Run intake check"
     role = "PC2" if info.get("pc2_ethernet") or job["profile"] == "h2-plus-pc2" else "Linux"
+    customer = customer_state(root, match)
+    if customer['status'] == 'customer-ready':
+        detail = customer['detail']
     return dict(id=job["device_id"], model=job["model"], label=job["model"] + " · " + role,
                 interface=job["interface"], host=host, transport=transport, verified=True,
+                customer=customer,
                 detail=detail, configured=info.get('configured') is True, nodes=software(job, info, actions),
                 actions=[dict(id=k, label=v) for k, v in actions.items()])
 
 
-def find(root, bundle, selected=None):
+def find(root, bundle, selected=None, *, wired_only=False):
     paired = [(j, links) for j, links in records(root) if selected is None or selected == j["device_id"]]
     seen = neighbors()
     with ThreadPoolExecutor(max_workers=4) as pool:
-        return [m for m in pool.map(lambda p: verified(*p, seen, bundle), paired) if m]
+        return [m for m in pool.map(lambda p: verified(*p, seen, bundle, wired_only=wired_only), paired) if m]
 
 
 def dashboard(root, bundle):
@@ -254,6 +314,22 @@ def send(console, fields, token):
     if (not isinstance(selected, list) or not 1 <= len(selected) <= 20
             or not all(isinstance(key, str) for key in selected) or len(set(selected)) != len(selected)):
         raise station.Rejected('Select each item once.')
+    if 'customer-handoff' in selected:
+        if selected != ['customer-handoff']:
+            raise station.Rejected('Run customer handoff separately from other transfers.')
+        console.accounts.authorize(token)
+        matches = find(console.root, console.online, fields['id'], wired_only=True)
+        if len(matches) != 1:
+            raise station.Rejected('Reconnect the paired computer by Ethernet and refresh.')
+        state = customer_state(console.root, matches[0])
+        if not state['enabled']:
+            raise station.Rejected(state['detail'])
+        target, info = matches[0][:2]
+        if console.stage_bundle(target, token, customer_info=info) != 'customer-ready':
+            raise station.Rejected('Customer handoff was not confirmed.')
+        message = 'Hotspot test passed. Private setup card saved. The customer connects their own account.'
+        return dict(status='customer-ready', hotspot_test='passed', serial=target['serial'], message=message,
+                    results=[dict(id='customer-handoff', status='verified', message=message)])
     matches = find(console.root, console.online, fields['id'])
     if len(matches) != 1:
         raise station.Rejected('Computer unavailable. Reconnect and refresh.')

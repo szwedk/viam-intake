@@ -35,7 +35,7 @@ def inputs():
         check(hashlib.sha256(path.read_bytes()).hexdigest() == expected, f'Checksum mismatch for {archive}')
         with zipfile.ZipFile(path) as z:
             check(not z.testzip() and all(i.file_size for i in z.infolist()), f'Incomplete {archive}')
-            for name in ('card.py', 'guard.py', 'intake.py', 'receive_g1.py', 'release.py'):
+            for name in ('card.py', 'guard.py', 'customer.py', 'intake.py', 'receive_g1.py', 'release.py'):
                 check(z.read(name) == (ROOT / name).read_bytes(), f'Rebuild stale {archive} ({name})')
             for arch in ('x86_64', 'aarch64'):
                 found = any(n.startswith('viam-agent-v') and n.endswith('-' + arch) for n in z.namelist())

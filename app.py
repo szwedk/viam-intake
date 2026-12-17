@@ -27,7 +27,7 @@ WEB = BASE / 'web'
 OFFLINE = BASE / 'dist' / receive_g1.BUNDLE
 ONLINE = BASE / 'dist/RoboStore-Viam.pyz'
 PORT = 8731
-VERSION = '1.2.0'
+VERSION = '1.3.0'
 MIME = {'.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
         '.woff2': 'font/woff2', '.css': 'text/css', '.html': 'text/html',
         '.js': 'application/javascript', '.txt': 'text/plain'}
@@ -98,12 +98,14 @@ def import_job(raw, defaults):
     return job
 
 
-def publish_batch(root, jobs, *, destination='inbox'):
+def publish_batch(root, jobs, *, destination='inbox', resume=None):
     """Validate all reservations while both the login agent and app worker are excluded."""
-    serials = {p.stem.casefold() for p in (root/'cards').glob('*.html')}
+    serials = {p.stem.casefold() for p in (root/'cards').glob('*.html') if not resume or p.stem != resume.stem}
     devices, pins = set(), set()
     for folder in ('inbox', 'held', 'done'):
         for path in (root/folder).glob('*.json'):
+            if path == resume:
+                continue  # Validated by customer_reservation under this same station lock.
             serials.add(path.stem.casefold())
             station.private(path)
             if path.stat().st_size > 16384:
@@ -123,7 +125,8 @@ def publish_batch(root, jobs, *, destination='inbox'):
         data = json.dumps(job, indent=2) + '\n'
         if len(data.encode()) > 16384:
             raise station.Rejected('Approval exceeds the station record limit.')
-        pending[root/destination/(job['serial']+'.json')] = data
+        if resume is None:
+            pending[root/destination/(job['serial']+'.json')] = data
     created = []
     try:
         for path, data in pending.items():
@@ -144,8 +147,17 @@ def job_labels(root):
             try:
                 station.private(p)
                 when = p.stat().st_mtime
-                results.append(dict(serial=p.stem, status=status, received=when,
-                                    card=folder == 'done' and (root/'cards'/(p.stem+'.html')).is_file()))
+                label = status
+                if folder == 'done' and os.path.lexists(p.with_suffix('.customer')):
+                    label = 'Review'
+                    with contextlib.suppress(OSError, station.Rejected, ValueError, KeyError, TypeError):
+                        if p.stat().st_size <= 16384:
+                            job = json.loads(p.read_bytes())
+                            if job['serial'] == p.stem and station.confirmed_customer(root, job):
+                                label = 'Tested'
+                results.append(dict(serial=p.stem, status=label, received=when,
+                                    card=folder == 'done' and label != 'Review'
+                                    and (root/'cards'/(p.stem+'.html')).is_file()))
             except (OSError, station.Rejected):
                 continue
     return sorted(results, key=lambda j: j['received'], reverse=True)
@@ -164,6 +176,8 @@ def safe_card(root, serial):
     job = json.loads(receipt.read_bytes())
     if job['serial'] != serial:
         raise station.Rejected('Check this card against the installation receipt.')
+    if os.path.lexists(receipt.with_suffix('.customer')) and not station.confirmed_customer(root, job):
+        raise station.Rejected('Check the verified handoff receipt before printing.')
     return station.validated_card(job, path.read_text())
 
 
@@ -225,7 +239,7 @@ class Console:
             self.wake.set()
             return {'queued': [job['serial'] for job in jobs]}
 
-    def stage_bundle(self, job, token):
+    def stage_bundle(self, job, token, *, customer_info=None):
         """Reserve the unit for this request and wait for the verified handoff card."""
         station.validate(job)
         with (self.root/'.lock').open('a') as lock:
@@ -235,17 +249,24 @@ class Console:
                 raise station.Rejected('Station busy. Retry when the current check finishes.') from None
             with self.accounts.lock, self.lock:
                 self.accounts.authorize(token)
-                publish_batch(self.root, [job], destination='held')
+                resume = None
+                if customer_info is not None:
+                    resume = station.customer_reservation(self.root, job, staged=customer_info['has_viam'])
+                publish_batch(self.root, [job], destination='held', resume=resume)
                 # An interrupted interactive delivery must never be retried by a background worker.
                 name = job['serial'] + '.json'
-                reserved = self.root/'held'/name
+                reserved = resume or self.root/'held'/name
             try:
+                if customer_info is not None:
+                    return station.customer_job(self.root, reserved, job, self.offline, self.online, customer_info)
                 return station.take_job(self.root, reserved, self.offline)
             except (station.Rejected, station.Offline, OSError, ValueError, RecursionError) as exc:
                 reason = str(exc) if isinstance(exc, station.Rejected) else 'Staging not confirmed. Check the computer.'
-                with contextlib.suppress(OSError):
-                    station.publish(reserved.with_suffix('.reason.txt'), reason + '\n')
-                raise station.Rejected('Installation held for review. ' + reason) from None
+                if reserved.parent == self.root/'held':
+                    with contextlib.suppress(OSError):
+                        station.publish(reserved.with_suffix('.reason.txt'), reason + '\n')
+                prefix = 'Customer handoff not verified. ' if customer_info is not None else 'Installation held for review. '
+                raise station.Rejected(prefix + reason) from None
 
     def cable(self, fields, token):
         pair = set(fields) == {'model', 'pair'} and fields['pair'] is True

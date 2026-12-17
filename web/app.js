@@ -205,6 +205,88 @@ function readOnlyInfo(device) {
   return info;
 }
 
+// Only the station can match a handoff receipt with a fresh probe of this PC.
+// Pairing, an installed binary or a successful manual send are insufficient.
+function customerHandoff(device, state) {
+  const customer = device.customer || {};
+  const ready = device.configured === false && customer.enabled === false && customer.status === 'customer-ready' &&
+    customer.hotspot_test === 'passed' && typeof customer.serial === 'string' && !!customer.serial;
+  const eligible = device.configured === false && customer.enabled === true &&
+    customer.status === 'pending' && ['Ethernet', 'Ethernet + Wi-Fi'].includes(device.transport);
+  const section = node('div',''), row = node('div',''), preview = node('div','');
+  section.className = 'customerHandoff';
+  row.className = 'prepareBar';
+  const title = node('strong', ready ? 'Ready for customer handoff' :
+    eligible ? 'Customer handoff · Hotspot test pending' : 'Customer handoff unavailable');
+  title.setAttribute('role','status');
+  const action = node('button', ready ? 'Save private card' : 'Prepare for customer');
+  action.className = 'prepareCustomer primary';
+  action.prepend(icon(ready ? 'guide' : 'send'));
+  action.dataset.locked = String(!eligible && !ready);
+  action.disabled = !eligible && !ready;
+  preview.append(title);
+  if (ready || eligible) {
+    const steps = node('ol','');
+    steps.className = 'handoffSteps';
+    const staged = device.nodes.some(item => item.id === 'hotspot' && item.status === 'Staged');
+    const labels = ready
+      ? ['Viam unclaimed','Hotspot test passed','Agent stopped','Setup enabled for next boot']
+      : [staged ? 'Check staged Viam' : 'Install unclaimed Viam','Test the hotspot','Stop the agent','Enable setup on next boot'];
+    for (const label of labels) {
+      const step = node('li',label);
+      if (ready) step.prepend(icon('check'));
+      steps.append(step);
+    }
+    preview.append(steps, node('p', ready
+      ? 'Match the private setup card to ' + customer.serial + '. The customer links their own Viam account.'
+      : 'Keep Ethernet connected. The test may interrupt Wi-Fi. The customer links their own Viam account.'));
+  } else {
+    title.className = 'hotspotWarning';
+    preview.append(node('p', (customer.status === 'blocked' && customer.detail) ||
+      'Connect by Ethernet and refresh to check eligibility. A staged hotspot still needs a test.'));
+  }
+  row.append(preview,action);
+  section.append(row);
+  if (ready) {
+    action.onclick = () => downloadCard(customer.serial);
+  } else if (eligible) {
+    action.onclick = async () => {
+      if (!token || deviceRequest || !action.isConnected || action.disabled || softwareState.get(device.id) !== state) return;
+      const request = deviceRequest = new AbortController();
+      setDeviceBusy(true);
+      errorAt('deviceNotice'); errorAt('deviceActionError');
+      title.textContent = 'Customer handoff in progress';
+      action.textContent = 'Preparing…';
+      put('deviceScan', 'Preparing ' + device.label + ' · Keep Ethernet connected until checks finish.');
+      try {
+        const result = await api('send', {id:device.id, nodes:['customer-handoff']}, request.signal);
+        if (request !== deviceRequest) return;
+        if (result.status !== 'customer-ready' || result.hotspot_test !== 'passed' || !result.serial ||
+            !Array.isArray(result.results) || result.results.length !== 1 ||
+            result.results[0]?.id !== 'customer-handoff' || result.results[0].status !== 'verified') {
+          throw new Error('Handoff was not verified. Check the robot before retrying.');
+        }
+        title.textContent = 'Hotspot test passed · Checking final state';
+      } catch (err) {
+        // A Wi-Fi change can replace the card or make it disappear on the next probe.
+        if (request === deviceRequest) {
+          errorAt('deviceActionError', device.label + ' · ID ' + device.id.toUpperCase() + ' · ' + err.message);
+        }
+      } finally {
+        if (request === deviceRequest) {
+          deviceRequest = null;
+          state.chosen.clear();
+          state.result = null;
+          lastDevices = '';
+          refreshDevices();
+          refresh();
+        }
+      }
+    };
+  }
+  return section;
+}
+
 function softwarePanel(device, card) {
   const catalog = device.nodes.map(item => device.configured === true && item.enabled
     ? {...item,enabled:false,status:'Locked',detail:'Customer configuration is present.'} : item);
@@ -291,8 +373,8 @@ function softwarePanel(device, card) {
   }
   const readOnly = ![...plans.values()].some(Boolean);
   const prepareBar = node('div',''), preview = node('div','');
-  const prepare = node('button', 'Prepare for customer');
-  prepare.className = 'prepareCustomer primary';
+  const prepare = node('button', 'Send standard set');
+  prepare.className = 'sendStandard secondary';
   prepare.prepend(icon('send'));
   prepare.dataset.locked = String(!preparation.size);
   prepare.disabled = !preparation.size;
@@ -310,7 +392,7 @@ function softwarePanel(device, card) {
       if (!staged) hotspot.className = 'hotspotWarning';
       note.append(hotspot);
     }
-    note.append('The customer claims the robot in their own Viam account.');
+    note.append('This sends files without running the customer hotspot test.');
     preview.append(note);
   }
   prepareBar.append(preview,prepare);
@@ -350,7 +432,15 @@ function softwarePanel(device, card) {
   }
   bar.append(counter,send);
   bar.hidden = readOnly;
-  card.append(prepareBar,grid,bar,feedback);
+  if (device.configured === false) {
+    const manual = node('details','');
+    manual.className = 'manualTools';
+    manual.open = !!state.expanded;
+    manual.ontoggle = () => { if (manual.isConnected) state.expanded = manual.open; };
+    manual.append(node('summary','Individual installs & internal tools'),prepareBar,grid,bar,feedback);
+    card.append(customerHandoff(device,state),manual);
+  } else card.append(prepareBar,grid,bar,feedback);
+  prepare.hidden = readOnly;
   redraw();
 }
 
@@ -362,13 +452,15 @@ function deviceCard(device) {
   card.setAttribute('aria-label', device.label || device.model || device.host);
   info.className = 'deviceInfo';
   heading.className = 'deviceIdentity';
-  const identity = node('span', verified ? 'Verified' : 'Needs verification');
+  const identity = node('span', verified ? 'Identity verified' : 'Needs verification');
   identity.className = 'deviceVerification';
   heading.append(node('h2', device.label || device.model || device.host), identity);
-  const connection = node('p', [device.transport, device.host, device.interface].filter(Boolean).join(' · '));
+  const connection = node('p', [device.transport, device.host, device.interface,
+    verified && device.id ? 'ID ' + device.id.toUpperCase() : ''].filter(Boolean).join(' · '));
   connection.className = 'deviceConnection';
   info.append(heading, connection);
-  const detail = device.detail || (!verified ? 'Verify the computer’s identity before installing.' : '');
+  const detail = device.customer?.status === 'customer-ready' ? '' :
+    device.detail || (!verified ? 'Verify the computer’s identity before installing.' : '');
   if (detail) {
     const status = node('p', detail);
     status.className = 'deviceDetail';
@@ -421,6 +513,7 @@ async function refreshDevices() {
       }
     }
     show('deviceEmpty', result.devices.length === 0);
+    byId('cableOpen').className = result.devices.length ? 'secondary' : 'primary';
     errorAt('deviceNote', result.note || '');
     errorAt('deviceError');
     put('deviceScan', 'Ethernet and Wi-Fi · Checks every 15 seconds');
@@ -499,16 +592,24 @@ async function refresh() {
     else if (q.watching === false) setWatcher('error', 'Watcher stopped', 'Reopen the station to resume automatic intake.');
     else if (q.watching !== true) setWatcher('unknown', 'Watcher status unavailable');
     else if (q.busy) setWatcher('active', 'Processing approved robots');
-    else setWatcher('active', 'Automatic intake on', 'Checks approved robots every 30 seconds.');
+    else setWatcher('active', 'Watching approved jobs', 'Checks every 30 seconds.');
     show('empty', !q.jobs.length && !q.fault);
-    show('queueHint', q.jobs.some(job => job.status === 'Staged'));
+    const staged = q.jobs.some(job => job.status === 'Staged');
+    const tested = q.jobs.some(job => job.status === 'Tested');
+    const review = q.jobs.some(job => job.status === 'Review');
+    put('queueHint', [
+      review && 'Review the handoff record and setup card before shipping any robot marked Review.',
+      staged && 'Staged robots still need a hotspot test.',
+      tested && 'Tested robots passed the hotspot check. Match each private setup card to its robot.'
+    ].filter(Boolean).join(' '));
+    show('queueHint', review || staged || tested);
     const list = q.jobs.map(job => {
       const row = node('div',''), status = node('strong', job.status);
       row.className = 'job'; status.className = job.status;
       const date = new Date(job.received * 1000), time = node('time', date.toLocaleString());
       time.dateTime = date.toISOString();
       row.append(node('b', job.serial), status, time);
-      if (job.card) {
+      if (job.card && job.status !== 'Review') {
         const button = node('button', 'Save private card');
         button.className = 'quiet';
         button.onclick = () => downloadCard(job.serial);

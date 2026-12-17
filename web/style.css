@@ -94,8 +94,17 @@ footer a,footer .quiet{color:var(--sub)}
 .robotHeader{align-items:flex-start}
 .prepareBar{display:flex;justify-content:space-between;align-items:center;gap:14px;margin-top:16px;padding-top:16px;border-top:1px solid #d2dfe1}
 .prepareBar p{font-size:14px;margin-top:4px}
-.prepareCustomer{flex:none}
-.prepareCustomer[data-locked=true]{cursor:not-allowed;background:#dce6e8;color:#465b60;opacity:1}
+.prepareCustomer,.sendStandard{flex:none}
+.prepareBar [data-locked=true]{cursor:not-allowed;background:#dce6e8;color:#465b60;opacity:1}
+.customerHandoff strong{font:700 17px/1.35 Poppins,sans-serif;letter-spacing:-.02em}
+.handoffSteps{list-style:none;margin:11px 0 7px;padding:0;display:flex;flex-wrap:wrap;gap:7px 18px;counter-reset:step}
+.handoffSteps li{display:flex;align-items:center;gap:6px;font-weight:600;font-size:14px;color:#223a3d;margin:0;padding:0}
+.handoffSteps li:before{content:counter(step);counter-increment:step;display:grid;place-items:center;background:#e0ebee;color:#304e55;width:21px;height:21px;border-radius:50%;font-size:12px}
+.handoffSteps li:has(svg):before{display:none}
+.handoffSteps svg{background:#def1e8;color:#086244;border-radius:50%;width:21px;height:21px;padding:3px;stroke-width:2.6}
+.manualTools{margin-top:17px;border-top:1px solid #d2dfe1;padding-top:12px}
+.manualTools summary{width:fit-content;color:var(--link)}
+.manualTools .prepareBar{margin-top:10px;padding-top:0;border:0}
 .hotspotWarning{font-weight:600;color:#873d19}
 .softwareGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,218px),1fr));gap:14px;margin:20px 0 16px}
 .softwareTile{display:flex;flex-direction:column;align-items:stretch;text-align:left;gap:4px;padding:15px;background:white;border:1px solid #c8d6d9;border-radius:12px;min-width:0;overflow-wrap:anywhere;font-size:14px;color:var(--sub);font-weight:400;line-height:1.4;position:relative}
@@ -129,8 +138,9 @@ footer a,footer .quiet{color:var(--sub)}
 .watcher{flex:1;gap:12px;color:var(--sub);font-size:14px}
 #queueState{display:inline-flex;align-items:center;gap:8px;font-weight:650;color:var(--sub)}
 #queueState:before{content:'';width:9px;height:9px;border-radius:50%;background:currentColor;flex:none}
-#queueState[data-state=active],#importNotice,.job .Staged{color:#086948}
-#queueState[data-state=error],.job .Held{color:#982f19}
+#queueState[data-state=active],#importNotice,.job .Tested{color:#086948}
+.job .Staged{color:#70450f}
+#queueState[data-state=error],.job .Held,.job .Review{color:#982f19}
 #empty{padding:15px 0;font-size:14px}
 #importNotice,#queueError,#importError,.note{margin-top:14px}
 .job{display:grid;grid-template-columns:minmax(0,1fr) 100px minmax(0,1fr) 145px;align-items:center;gap:15px;padding:9px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
@@ -207,6 +217,8 @@ dd{overflow-wrap:anywhere;font-weight:600}
  #deviceEmpty,.device{padding:20px}
  .robotHeader{flex-wrap:wrap;gap:6px}
  .prepareBar{align-items:stretch;flex-direction:column;gap:12px;margin-top:10px;padding-top:12px}
+ .handoffSteps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px}
+ .handoffSteps li:before{flex:none}
  .softwareGrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0 16px}
  .softwareTile{padding:13px}
  .intakeCheck{min-height:36px}
@@ -244,6 +256,7 @@ dd{overflow-wrap:anywhere;font-weight:600}
  .tools svg{height:17px;width:17px}
 }
 @media(max-width:440px){
+ .handoffSteps{grid-template-columns:1fr}
  .pair{grid-template-columns:1fr}
  .bar nav{justify-content:space-between;gap:8px;width:100%}
  .tools{gap:8px}

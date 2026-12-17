@@ -149,13 +149,15 @@ def active_dropin(drops, name):
 def server_process():
     """Process evidence only. Online state must come from the owner's Viam dashboard."""
     try:
-        return subprocess.run(['pgrep', '-x', 'viam-server'], timeout=3, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        status = subprocess.run(['pgrep', '-x', 'viam-server'], timeout=3, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+        return {0: True, 1: False}.get(status)
     except (OSError, subprocess.SubprocessError):
         return None
 
 
 def inventory():
+    from customer import GATE, GATE_BODY, READY
     require(platform.system() == 'Linux' and Path('/run/systemd/system').is_dir(),
             'Linux with systemd is required on the target.')
     cpu = re.search(r'^(?:model name|Hardware)\s*:\s*(.+)$', Path('/proc/cpuinfo').read_text(), re.M)
@@ -169,7 +171,10 @@ def inventory():
             ethernet.append(iface)
         if kind == 'wifi':
             ap = run('nmcli', '-g', 'WIFI-PROPERTIES.AP', 'device', 'show', iface)
-            wifi.append(dict(interface=iface, state=state, ap=(ap == 'yes')))
+            driver = ''
+            with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+                driver = run('nmcli', '-g', 'GENERAL.DRIVER', 'device', 'show', iface)
+            wifi.append(dict(interface=iface, state=state, ap=(ap == 'yes'), driver=driver))
     arch = platform.machine()
     hardware = hardware_fields(ethernet, run)
     links = []
@@ -183,13 +188,27 @@ def inventory():
         except OSError:
             pass
     drops = prop('viam-agent.service', 'DropInPaths').split()
+    customer_staged = customer_ready = False
+    # The station probe runs without sudo. Check the loaded gate and stat its private
+    # evidence without reading the customer's card, credentials or installation receipt.
+    with contextlib.suppress(OSError):
+        if str(GATE) in drops and not DROPIN.is_symlink():
+            gate = GATE.lstat()
+            customer_staged = (stat.S_ISREG(gate.st_mode) and gate.st_uid == 0
+                               and not gate.st_mode & 0o022 and gate.st_size == len(GATE_BODY)
+                               and GATE.read_bytes() == GATE_BODY)
+        proof = READY.lstat()
+        customer_ready = (stat.S_ISREG(proof.st_mode) and proof.st_uid == 0 and proof.st_nlink == 1
+                          and stat.S_IMODE(proof.st_mode) == 0o600 and 0 < proof.st_size <= 4096)
     return dict(hostname=platform.node(), arch=arch, agent_version=installed_version(arch),
                 hotspot_port_busy=hotspot_port_busy(), staged_hotspot=active_dropin(drops, '50-robostore.conf'),
                 agent_only=active_dropin(drops, AGENT_ONLY),
                 links=links, python_version='.'.join(map(str, sys.version_info[:2])),
                 agent_state=prop('viam-agent.service', 'ActiveState'),
+                agent_enabled=prop('viam-agent.service', 'UnitFileState') == 'enabled',
+                customer_staged=customer_staged, customer_ready=customer_ready,
                 guarded='/etc/systemd/system/viam-agent.service.d/40-robostore-wait.conf' in drops,
-                configured=present(CLOUD), server_process=server_process() if present(CLOUD) else None,
+                configured=present(CLOUD), server_process=server_process(),
                 nm_version=version, wifi=wifi, cpu=cpu[1] if cpu else 'unknown',
                 has_viam=any(present(p) for p in (CLOUD, DEFAULTS, VIAM, RECEIPT)) or
                 prop('viam-agent.service', 'LoadState') != 'not-found' or obstacles(),
@@ -335,17 +354,20 @@ def verify(job, arch):
     return r
 
 
-def stage(job, info, bundle):
+def stage(job, info, bundle, *, customer=False):
     adapter = validate(job, info)
     arch = info['arch']
     if present(RECEIPT):
-        return 'already-staged', verify(job, arch)
+        existing = verify(job, arch)
+        require((existing.get('mode') == 'customer') == customer,
+                'Existing installation uses a different handoff mode.')
+        return 'already-staged', existing
     require(not info['has_viam'] and not any(present(x) for x in (STATE, DROPIN, SERVICE)),
             'Existing Viam installation or partial setup. Left untouched.')
     require(sys.version_info >= (3, 10), 'Native hotspot staging requires Python 3.10+')
     check_network()
     protected = ''
-    if adapter['state'] == 'connected':
+    if adapter['state'] == 'connected' and not customer:
         current = guard.active_uuid(job['interface'])
         require(re.fullmatch(r'[a-fA-F0-9-]{36}', current), 'Cannot identify current Wi-Fi connection')
         protected = digest(current.encode())
@@ -362,9 +384,15 @@ def stage(job, info, bundle):
         DROPIN / '50-robostore.conf': (dropin(job['interface'], protected), 0o644),
         SERVICE: (UNIT, 0o644),
     }
+    if customer:
+        from customer import GATE, GATE_BODY, RESTORE
+        files[GATE] = (GATE_BODY, 0o644)
+        files[RESTORE] = (bundle.read('customer.py'), 0o600)
     receipt = dict(job=job, agent_version=VERSION, agent_sha256=SHA[arch], ssid=net['hotspot_ssid'],
                    factory_wifi_guard=bool(protected), files={
                        str(p): dict(sha256=digest(buf), mode=mode) for p, (buf, mode) in files.items()})
+    if customer:
+        receipt['mode'] = 'customer'
     return 'staged', publish_install(files, cache, RECEIPT, receipt, lambda: verify(job, arch))
 
 
@@ -458,7 +486,10 @@ def main():
     sub.add_parser('probe', help='Read hardware and Viam status only')
     install = sub.add_parser('install', help='Stage for a future boot, never start now')
     agent = sub.add_parser('agent-only', help='Wait for customer configuration without managing Wi-Fi')
-    for command in (install, agent):
+    handoff = sub.add_parser('customer', help='Test an unclaimed hotspot over direct Ethernet and arm next boot')
+    handoff.add_argument('--ethernet-peer', required=True)
+    handoff.add_argument('--export-card', action='store_true', help='Private station pipe only')
+    for command in (install, agent, handoff):
         command.add_argument('--profile', required=True, choices=PROFILES)
         for field in ('model', 'serial', 'interface', 'device-id'):
             command.add_argument('--' + field, required=True)
@@ -476,6 +507,13 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if args.command == 'agent-only':
                 print(json.dumps(stage_agent(job, inventory(), bundle)))
+                return
+            if args.command == 'customer':
+                import customer
+                result = customer.prepare(job, inventory(), bundle, args.ethernet_peer)
+                if args.export_card:
+                    result['card_html'] = CARD.read_text()
+                print(json.dumps(result))
                 return
             status, receipt = stage(job, inventory(), bundle)
             result = dict(status=status, ssid=receipt['ssid'], factory_wifi_guard=receipt['factory_wifi_guard'],

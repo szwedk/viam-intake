@@ -60,7 +60,7 @@
       <div class="deviceHead robotHeader">
         <h1 id="devicesTitle" class="deviceInfo">Connected robots</h1>
         <div class="confirmActions">
-          <button id="cableOpen" class="secondary" aria-haspopup="dialog">
+          <button id="cableOpen" class="primary" aria-haspopup="dialog">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21v-4m6 4v-4M6 17h12V6h-3V3H9v3H6v11Zm3-8v3m3-3v3m3-3v3"/></svg>
             Connect by cable
           </button>
@@ -75,7 +75,7 @@
       <p id="deviceActionError" role="alert" class="error" hidden></p>
       <p id="deviceError" role="alert" class="error" hidden></p>
       <div id="deviceList"></div>
-      <p id="deviceEmpty" hidden><strong>No robots detected.</strong> Connect a G1 by cable or pair a computer over Wi-Fi under More options.</p>
+      <p id="deviceEmpty" hidden><strong>Preparing a customer robot?</strong> Park the robot and connect its development computer by Ethernet. For a new G1-D or G1 EDU, choose <b>Connect by cable</b> to pair it. Paired computers appear here automatically.</p>
       <p class="note" id="deviceNote" hidden></p>
     </section>
     <section class="queue" aria-labelledby="queueTitle">
@@ -95,7 +95,7 @@
       <p id="queueError" role="alert" class="error" hidden></p>
       <p id="empty" hidden>No jobs in the queue.</p>
       <div id="rows"></div>
-      <p class="note" id="queueHint" hidden>Staged robots have Viam installed. Check the hotspot on a later boot before shipping.</p>
+      <p class="note" id="queueHint" hidden></p>
     </section>
     <details id="moreOptions">
       <summary>More options</summary>
@@ -137,7 +137,7 @@
     <p>Save your SSH username and key filename before continuing.</p>
     <button id="cableProfile" class="secondary">Edit SSH defaults</button>
   </div>
-  <p id="cableInstruction"><strong>Choose the model to pair it with this station.</strong> This installs nothing. Review the available steps under <strong>Prepare for customer</strong> after pairing.</p>
+  <p id="cableInstruction"><strong>Choose the model to pair it with this station.</strong> Pairing installs nothing. Check the computer ID, then choose <strong>Prepare for customer</strong> to install Viam and test the hotspot.</p>
   <div id="cableModels">
     <button class="primary" data-model="G1-D">G1-D</button>
     <button class="primary" data-model="G1 EDU">G1 EDU</button>

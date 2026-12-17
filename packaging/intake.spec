@@ -36,7 +36,7 @@ resources.append((str(python_license), 'licenses/python'))
 
 analysis = Analysis(
     [str(root / 'app.py')], pathex=[str(root)], datas=resources,
-    hiddenimports=['station', 'accounts', 'intake', 'card', 'guard', 'release', 'receive_g1', 'intake_mcp',
+    hiddenimports=['station', 'accounts', 'customer', 'intake', 'card', 'guard', 'release', 'receive_g1', 'intake_mcp',
                    'segno', 'segno.helpers'],
     excludes=['tkinter', 'pytest', 'unittest.test'],
 )
@@ -46,7 +46,7 @@ exe = EXE(pyz, analysis.scripts, [], exclude_binaries=True,
 folder = COLLECT(exe, analysis.binaries, analysis.datas, name=name, upx=False)
 app = BUNDLE(
     folder, name=name + '.app', icon=str(art / 'Intake.icns'),
-    bundle_identifier='com.robostore.intake', version=os.environ.get('INTAKE_VERSION', '1.2.0'),
+    bundle_identifier='com.robostore.intake', version=os.environ.get('INTAKE_VERSION', '1.3.0'),
     info_plist={
         'CFBundleVersion': os.environ.get('INTAKE_BUILD', '1'),
         'LSBackgroundOnly': False, 'LSUIElement': True, 'NSHighResolutionCapable': True,

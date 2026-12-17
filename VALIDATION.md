@@ -1,4 +1,19 @@
-# Viam intake validation · 1.2.0
+# Viam intake validation · 1.3.0
+
+## Customer handoff · December 17, 2026
+
+The new **Prepare for customer** action uses a separate installation mode. A staged USB or queue install has no acceptance result. No organization, cloud credentials or customer Wi-Fi password were used in these tests.
+
+| Check | Observed result |
+|---|---|
+| Offline installer on an ARM64 Linux VM | Viam Agent 1.3.1 started on a virtual access point and served the setup form. All 109 simulated Ethernet probes succeeded during the 28-second run. |
+| Return to idle | The private card and receipt had mode 0600. The Wi-Fi profile set matched the original. The regular service was enabled and inactive. A repeat returned the same SSID. |
+| Customer power-up in the lab | A fresh VM boot ID and active service confirmed automatic startup. The same protected SSID appeared. The virtual station timed out on its first association during startup and joined on retry with the card. DHCP issued a lease, viam.setup resolved to 10.42.0.1 and the setup page returned HTTP 200. |
+| Interrupted install | Terminating the installer while the timer was armed left the service blocked. The test agent stopped after 110 seconds. Recovery removed its profile, files and units without operator input. A systemd reload extended the elapsed time to roughly 169 seconds. All 303 wired probes passed. |
+| Retry via SSH | A pinned SSH transfer across isolated Ethernet interfaces ran the station receiver. The private card matched the original. All 111 wired probes passed and the agent was inactive, enabled and unclaimed after the retry. |
+| Dashboard | Fixture tests exercise the paired Ethernet action, failure states, verified receipt, card integrity, and locked states for claimed or incompatible devices. |
+
+These checks used virtual radios and a lab-only Unitree companion profile. They cannot establish a physical phone join, confirm the customer claim or qualify a particular robot image. A per-unit pass checks the access point, its password, listeners and local portal. Qualify the actual radio and customer flow on a dedicated pilot before shipment.
 
 ## Physical G1-D pilot
 
@@ -8,7 +23,7 @@
 |---|---|
 | Identity | The hub matched the Jetson hardware identity over Ethernet and Wi-Fi and displayed one computer. **Run intake check** succeeded. Both links remained available during intake. |
 | Prior installation | The original agent matched the official SHA-256 and repeatedly restarted without a machine configuration. After verifying the original service, the operator applied the [legacy guard](legacy_pc2.py). A second run returned `already-guarded`. The enabled service waited inactive for credentials with Viam network and system configuration flags removed. |
-| Prepare for customer | A temporary, private operator profile sent the intake report and setup guide to the physical PC2. The received content hashes matched. Manual selection and **Send to robot** verified the same files again without creating duplicates. The existing agent stayed in place. |
+| Earlier standard delivery | A temporary, private operator profile sent the intake report and setup guide to the physical PC2. The received content hashes matched. Manual selection and **Send to robot** verified the same files again without creating duplicates. The existing agent stayed in place. |
 | Separate pilot activation | On the authorized pilot only, the [local claim helper](claim_local.py) installed matching Viam machine credentials outside the dashboard. The root-owned file had mode `0600`, the systemd service became active and Viam confirmed **Live**. No Viam machine credentials passed through the receiving hub. |
 
 ### Native hotspot limitations
@@ -16,6 +31,8 @@
 The pilot’s NetworkManager 1.22.10 falls below the [Viam Agent 1.3.1 provisioning minimum of 1.30](https://github.com/viamrobotics/agent/blob/v1.3.1/subsystems/networking/networking_linux.go#L151-L161). Unitree Upgrade already uses TCP 80, which the native setup portal needs. The installed Python 3.8.10 supports the local claim helper. The native hotspot installer requires Python 3.10 or newer. Leave the vendor services in place.
 
 A separate, time-limited test of an isolated NetworkManager 1.42.4 on the same G1-D detected the Wi-Fi radio. Changing the radio mode interrupted access. This experiment is outside the release. A single radio cannot provide concurrent Wi-Fi client and AP service on this driver. Do not use this approach for production intake.
+
+A later isolated test on December 17 temporarily assigned the physical Wi-Fi adapter to an isolated provisioning environment. The Mac detected WPA2 broadcasts twice on channel 11. The setup page returned HTTP 200 and 33 of 33 wired checks passed during the recorded run. Shop Wi-Fi recovered. The original NetworkManager, Unitree updater, SSH and claimed Viam installation remained in place. This experiment required a driver-specific safeguard against scanning in AP mode. The automatic customer test excludes the 8852BU driver. The isolated test environment is outside the release.
 
 This pilot used the [existing-network route](G1.md#customer-setup-without-a-hotspot). Fresh agent-only staging, direct IPv4 cable pairing, native hotspot provisioning, a phone joining the hotspot, and cold-boot recovery still need separate physical G1 qualification. No motion commands were issued. Keep identifiers, credentials, cards and logs private.
 

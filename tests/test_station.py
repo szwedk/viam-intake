@@ -65,6 +65,50 @@ class CableTests(unittest.TestCase):
     HOST = "192.168.123.164"
 
     @patch("station.sys.platform", "darwin")
+    def test_customer_ethernet_requires_matching_scope_and_active_wired_route(self):
+        for host, iface, kind, accept in (
+                ("fe80::22%en12", "en12", "Ethernet", True),
+                ("fe80::22%en7", "en12", "Ethernet", False),
+                ("fe80::22%en12", "en12", "Wi-Fi", False),
+                ("10.2.3.4", "en12", "Ethernet", True),
+                ("10.2.3.4", "en12", "Wi-Fi", False)):
+            with self.subTest(host=host, iface=iface, kind=kind):
+                outputs = [f"interface: {iface}\nflags: <UP,HOST>\n",
+                           f"Hardware Port: {kind}\nDevice: {iface}\n",
+                           f"inet 10.2.3.5 netmask 0xffffff00\ninet6 fe80::33%{iface} prefixlen 64\nstatus: active"]
+                with patch("station.subprocess.run", side_effect=[
+                        subprocess.CompletedProcess([], 0, output) for output in outputs]):
+                    if accept:
+                        self.assertEqual(station.cable_interface(host), iface)
+                    else:
+                        with self.assertRaises(station.Rejected):
+                            station.cable_interface(host)
+
+    def test_customer_command_binds_cable_and_passes_sshd_peer_before_sudo(self):
+        job = dict(profile="unitree-dev", model="G1 EDU", serial="DEMO-01", interface="wlan0",
+                   host="10.1.2.3", host_key=KEY, identity="/fixture/key", user="operator",
+                   device_id="012345abcdef")
+        with patch("station.cable_interface", return_value="en12") as interface, patch(
+                "station.subprocess.run", return_value=subprocess.CompletedProcess([], 0, b"{}")) as run:
+            station.run_remote(job, b"offline", customer=True)
+            interface.assert_called_once_with(job["host"])
+            args = run.call_args.args[0]
+            self.assertIn("BindInterface=en12", args)
+            self.assertIn("StrictHostKeyChecking=yes", args)
+            self.assertGreaterEqual(run.call_args.kwargs["timeout"], 240)
+            self.assertEqual(run.call_args.kwargs["input"], b"offline")
+            command = shlex.split(args[-1])
+            self.assertEqual(command[:3], ["/usr/bin/sudo", "-n", "--"])
+            self.assertEqual(command[command.index("customer")+1:], [
+                "--profile", "unitree-dev", "--model", "G1 EDU", "--serial", "DEMO-01",
+                "--interface", "wlan0", "--device-id", "012345abcdef",
+                "--export-card", "--ethernet-peer=${SSH_CONNECTION%% *}"])
+            interface.side_effect = station.Rejected("cable removed")
+            with self.assertRaises(station.Rejected):
+                station.run_remote(job, b"offline", customer=True)
+            self.assertEqual(run.call_count, 1)
+
+    @patch("station.sys.platform", "darwin")
     def test_direct_route_is_wired_and_on_subnet(self):
         route = "interface: en12\nflags: <UP,HOST>\n"
         ports = "Hardware Port: USB 10/100/1000 LAN\nDevice: en12\n"

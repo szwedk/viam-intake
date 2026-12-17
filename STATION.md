@@ -1,13 +1,18 @@
-# Receiving station · 1.2.0
+# Receiving station · 1.3.0
 
-Use the local queue when a supplier or your IT team has already authorized SSH access to each development computer. Start at **Connected robots**. For one qualified G1-D or G1 EDU with direct Ethernet and a verified host key, use [Connect by cable](G1.md#receive-by-cable). For authorized PC2 console access, use [Robot-Setup.zip](HANDOFF.md#receive-one-robot).
+Use the local station when a supplier or your IT team has already authorized SSH access to each development computer. Choose a route before installing.
+
+- **One robot with a hotspot test** — [Qualify the computer](#qualify-the-computer), pair it in **Connected robots** and use [**Prepare for customer**](HANDOFF.md#prepare-for-customer) over direct Ethernet. [Connect by cable](G1.md#connect-by-cable) pairs a G1-D or G1 EDU. For other qualified computers choose **More options → Check a computer → Pair only**. Pairing installs nothing.
+- **Staging only** — Import approvals, use the command-line queue below, choose **Send standard set** or **Send to robot**, or run [Robot-Setup.zip](HANDOFF.md#offline-hotspot-installer) on PC2. These routes skip the automatic hotspot test. The hub preserves existing installs.
+
+The Ethernet workflow briefly uses PC2 Wi-Fi for the hotspot. PC2 starts a recovery timer, checks the local portal, stops the test agent and verifies Wi-Fi restoration. The station rechecks the unclaimed computer over Ethernet. After a pass, setup can start on the next boot. The station does not reboot the robot or request a Viam account.
 
 ## Import pre-approved inventory
 
 1. [Set up the station](HANDOFF.md#set-up-a-station-once) and sign in locally. Use a controlled Mac or Linux computer with OpenSSH. The portable kit also requires Python 3.10+.
 2. Get a trusted inventory export for [qualified computers](#qualify-the-computer). Choose **Import approved robots** and select one or more private JSON files. Each file can hold a single station job or an array of jobs. Import **1–100 robots, at most 512 KiB total**, across all files. Split larger batches. Serials, device IDs and SSH host keys must be unique across the batch and existing jobs.
-3. Compare the preview with the receiving record. Check each serial, model, SSH account, host, local key, device ID, Wi-Fi adapter and public key fingerprint. Confirm **Queue** only for computers you authorize for installation. A reachable computer can start immediately.
-4. Keep the station awake and running. The worker checks pending jobs every 30 seconds. Connect each approved computer to the receiving network. Once **staged**, choose **Save private card** and [finish the handoff](HANDOFF.md#before-any-shipment).
+3. Compare the preview with the receiving record. Check each serial, model, SSH account, host, local key, device ID, Wi-Fi adapter and public key fingerprint. Check the count on the **Queue** button and confirm only the computers you authorize for installation. A reachable computer can start immediately.
+4. Keep the station awake and running. The worker checks pending jobs every 30 seconds. Connect each approved computer to the receiving network. Once **Staged**, choose **Save private card** and arrange [separate hotspot verification](HANDOFF.md#before-any-shipment).
 
 The queue belongs to this station. Signing out leaves approved jobs active. To run after closing the dashboard, use the [optional macOS login worker](README.md#background-processing-on-macos). Use one persistent worker per queue.
 
@@ -80,10 +85,13 @@ Station files live in `~/.robostore-viam`. A changed SSH host key stops installa
 
 - `inbox/SERIAL.json` is the authority to install. Only approved operators or a trusted inventory integration should have write access. Unreachable hosts stay pending. The worker retries them.
 - `done/SERIAL.json` records the original approval after a verified staging result. Completed serials cannot be approved again.
-- `cards/SERIAL.html` contains the secret hotspot QR and password. The station saves it at mode 0600. Print privately, then remove the station copy under your retention policy. Never sync cards to the cloud.
+- `done/SERIAL.customer` ties a successful Ethernet test to the approval and private card. **Activity → Tested** records that check. Use the connected robot card for current status. **Review** means the record or matching card needs inspection. Keep both private.
+- `cards/SERIAL.html` contains the secret hotspot QR and password. The station saves it at mode 0600. Print privately and remove the station copy under your retention policy after handoff. Removing the matching card prevents further local verification and changes **Tested** to **Review**. Never sync cards to the cloud.
 - `held/` contains rejected jobs and a redacted reason file. Follow [recovery steps](HANDOFF.md#held-or-interrupted) before reapproval. An unchanged, staged installation can re-export the same card. Never delete a customer claim to retry. A single pass exits 0 on success or an empty inbox, 1 for new holds, or 2 for offline jobs only.
 
-When the selected radio is connected, the installer records a hash of the active NetworkManager profile UUID. Staging leaves the current connection alone. On later unclaimed boots with that profile active, the guard keeps the agent dormant. A disconnected radio has no such protection. Follow the [pilot and shipment checks](HANDOFF.md#before-any-shipment) away from the factory network.
+**Stage-only hotspot installs** leave the current connection alone. If Wi-Fi is connected, the installer records a hash of the active NetworkManager profile UUID. On later unclaimed boots with that profile active, the guard keeps the agent dormant. A disconnected radio has no such protection.
+
+**Prepare for customer** uses the on-device test result as its startup condition. After a pass, even a boot on factory Wi-Fi can start provisioning. Interactive tests never run in the queue worker. Follow the [pilot and shipment checks](HANDOFF.md#before-any-shipment) away from the factory network.
 
 ## Inventory system integration
 

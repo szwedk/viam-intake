@@ -1,4 +1,4 @@
-# RoboStore Intake hub · 1.2.0
+# RoboStore Intake hub · 1.3.0
 
 [Download for Apple silicon](https://github.com/szwedk/viam-intake/releases/latest/download/RoboStore-Intake-macOS-arm64.dmg) · [Intel Mac](https://github.com/szwedk/viam-intake/releases/latest/download/RoboStore-Intake-macOS-x86_64.dmg) · [Open the running hub](http://127.0.0.1:8731/)
 
@@ -8,19 +8,21 @@ Prepare a development computer for a buyer who will use their own Viam account. 
 
 1. Park the robot and verify the physical model and authorized development computer. [Set up a station](HANDOFF.md#set-up-a-station-once) and sign in locally.
 2. In **Connected robots**, choose [Connect by cable](G1.md#connect-by-cable) for a G1-D or G1 EDU. Selecting the model only pairs the computer. For an approved SSH host on Wi-Fi or Ethernet, use **More options → Check a computer → Pair only**. A paired PC appears once even when both links work.
-3. Select **Run intake check**. Match the device ID against your private inventory, then review the list above **Prepare for customer**. Click it to send the available standard items together. The hub rechecks the computer after installation before sending the report and setup guide.
-4. Review each result and complete the [shipment checklist](HANDOFF.md#before-any-shipment). **Staged** confirms an installation. **Verified** confirms a file transfer. The customer checks **Live** separately in Viam.
+3. Select **Run intake check** and match the device ID against private inventory. On a fresh, eligible PC connected directly by Ethernet, click [**Prepare for customer**](HANDOFF.md#prepare-for-customer) once. Leave the cable connected. Wi-Fi may drop while the hub tests the private hotspot.
+4. Wait for **Ready for customer handoff**, then **Save private card**. Print privately and match it to the box. The agent is stopped, unclaimed and enabled for the next boot. Intake leaves the robot powered on. Complete the [shipment checklist](HANDOFF.md#before-any-shipment).
 
 | Computer state | What to expect |
 |---|---|
-| Fresh, hotspot compatible | Viam Agent and hotspot stage together. In **Activity**, choose **Save private card** and print it privately. |
-| Fresh, hotspot unavailable | The agent can wait for credentials on the existing network. The customer runs the [local setup helper](G1.md#customer-setup-without-a-hotspot). No hotspot card is created. |
+| Fresh, hotspot compatible, paired over Ethernet | **Prepare for customer** installs Viam Agent, tests the access point and local portal, restores the prior Wi-Fi state and rechecks PC2 over Ethernet. An independent recovery timer runs on PC2 if the session drops. |
+| Fresh, hotspot unavailable | Under **Individual installs & internal tools**, select only **Viam Agent** and click **Send to robot**. The customer runs the [local setup helper](G1.md#customer-setup-without-a-hotspot) on the existing network. No hotspot card is created. |
 | Existing verified, inactive agent with a startup guard | The agent stays in place. Eligible accounts can receive the report and guide. Use the [existing network](G1.md#customer-setup-without-a-hotspot). |
 | Customer configuration detected | An already paired computer becomes **Read only**. Preserve its configuration and check online status in Viam. |
 
-To select individual items, choose their tiles and click **Send to robot**. Selecting **Viam hotspot** includes **Viam Agent**. Choose them together on a fresh compatible computer if a hotspot is required. Intake preserves existing installations. Optional [private catalog tools](CATALOG.md) require manual selection. See [preparation details](HANDOFF.md#prepare-for-customer).
+**Choose the workflow before installing.** Under **Individual installs & internal tools**, **Send standard set** delivers the available standard items. **Send to robot** delivers selected tiles, including [private catalog tools](CATALOG.md). Selecting **Viam hotspot** includes **Viam Agent**. Manual installs, imported approvals, supplier images and USB kits stage software only. They skip the automatic hotspot test and cannot be converted in place with **Prepare for customer**.
 
-**Physical G1-D result.** The [pilot reached Live](VALIDATION.md#physical-g1-d-pilot) through its existing network. Its NetworkManager 1.22.10 and Unitree Upgrade on TCP 80 block native Viam hotspot provisioning. Leave vendor services intact.
+**Read the result.** In **Activity**, **Tested** records a successful on-device hotspot check. **Staged** still needs hotspot verification. **Verified** on a document confirms a file transfer. A [separate pilot](VALIDATION.md) must confirm cold boot, phone setup, customer Wi-Fi and **Live** in Viam before shipment.
+
+**G1-D exception.** The [pilot reached Live](VALIDATION.md#physical-g1-d-pilot) through its existing network. NetworkManager 1.22.10 and Unitree Upgrade on TCP 80 block native provisioning on that image. Intake also blocks unattended testing with the `8852bu` Wi-Fi driver. Preserve Unitree networking, the updater and any existing claim.
 
 ## Offline hotspot installer
 
@@ -64,9 +66,9 @@ Open the Mac app or run `python3 app.py` inside the portable kit. Create a local
 
 **Private hotspot** — Use the following steps only with a verified hotspot and matching private card.
 
-1. While online, sign in or create an account at [app.viam.com](https://app.viam.com/). Create a machine. Copy **Machine cloud credentials** from its part status menu on the device you will use for setup.
+1. While online, sign in or create an account at [app.viam.com](https://app.viam.com/). Create an empty machine in your own organization and location. Copy **Machine cloud credentials** from its part status menu on the device you will use for setup.
 2. Power on away from the receiving network. Allow about two minutes, then scan the card to join the matching hotspot. Stay connected if the phone says “No internet.”
-3. Open [viam.setup](http://viam.setup/) or [10.42.0.1](http://10.42.0.1/). Enter home Wi-Fi details if prompted. Paste the machine credentials into **Device Config** when shown and choose **Save**. Never enter your Viam account password on this page.
+3. In your browser, open [viam.setup](http://viam.setup/) or [10.42.0.1](http://10.42.0.1/). Enter home Wi-Fi details if prompted. Paste the complete machine credentials JSON into **Device Config** when shown and choose **Save**. Clear the clipboard. Never enter your Viam account password on this page.
 4. Reconnect to your usual Wi-Fi and allow a few minutes. Check [Machines](https://app.viam.com/fleet/machines) for **Live**. If the hotspot returns, rejoin and check the Wi-Fi password. Keep the card and credentials private.
 
 The QR joins Wi-Fi. The [agent](https://docs.viam.com/reference/viam-agent/) downloads viam-server after [customer setup](https://docs.viam.com/fleet/end-user-setup/) and internet access. Validate cold boot, phone connection, registration and vendor networking on a designated pilot before shipping a new hardware configuration. See [validation and open tests](VALIDATION.md).
@@ -120,7 +122,8 @@ On that first boot, check `systemctl status robostore-receive` and the root-only
 - **Native hotspot** — Use 64-bit x86 or ARM Linux, Python 3.10+, systemd, NetworkManager 1.30+, nmcli, iproute2, dnsmasq, and a managed Wi-Fi adapter supporting AP mode. Viam uses 10.42.0.0/24, DNS/DHCP, TCP 80 and TCP 4772. The installer checks for conflicts and stops without replacing network management or installing OS packages.
 - [Unitree H2 Plus](https://www.unitree.com/H2plus/) identifies the Intel i7 PC2 for user development. The specific profile checks the observed hostname, architecture and CPU. The i5 PC1 is reserved for platform functions. The generic development profiles require a verified, vendor-permitted host and radio. Board roles cannot be safely inferred for every model.
 - On [AgiBot X2](https://x2-aimdk.agibot.com/en/latest/quick_start/prerequisites.html) and [A3](https://open.agibot.com/docs/en/aimdk/a3/v3_3/dev_guide/04-second_develop_constraints_overview), use an approved separate Linux companion. X2 EDU lacks development compute and newer X2 Ultra systems require containerized development. The companion hosts Viam, with robot integration a separate project. No physical AgiBot was qualified here.
-- In hotspot mode an unclaimed [Viam agent can start provisioning even on working Wi-Fi](https://github.com/viamrobotics/agent/blob/v1.3.1/subsystems/networking/networkmanager_linux.go#L1209-L1214). When staged on connected Wi-Fi, a systemd condition skips unclaimed startup on the same profile. Other boots wait up to 45 seconds for the profile to appear. A disconnected install has no protected profile. Once claimed the condition permits normal agent startup. An offline robot can re-enter hotspot mode after connectivity loss.
+- An unclaimed [Viam agent can start provisioning even on working Wi-Fi](https://github.com/viamrobotics/agent/blob/v1.3.1/subsystems/networking/networkmanager_linux.go#L1209-L1214). **Prepare for customer** gates startup on a successful on-device test. Once it passes, the next boot can start setup even on factory Wi-Fi. Remove warehouse access before shipment.
+- **Stage-only hotspot installs** on connected Wi-Fi record a systemd condition that skips unclaimed startup on the same profile. Other boots wait up to 45 seconds for the profile to appear. A disconnected install has no protected profile. Once claimed the condition permits normal agent startup. An offline robot can re-enter hotspot mode after connectivity loss.
 - With hotspot support enabled, the agent runs as root and changes NetworkManager provisioning settings when started. It can write shared DNS, connection checks and power-save defaults. It uses the selected Wi-Fi device and may expose shared networking. Qualify network isolation on the specific model before shipping. The installer disables Bluetooth provisioning, system configuration management, OS log forwarding and offline reboots in its defaults. The customer controls their subsequent Viam configuration and cloud versions.
 - For a staging hold, from an authorized local console on an unclaimed, inactive unit use `sudo systemctl disable viam-agent.service`. This prevents the next automatic start. It does not erase credentials, remove packages or undo network changes. Preserve vendor configuration and use a qualified recovery path for any removal.
 

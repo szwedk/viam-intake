@@ -204,6 +204,108 @@ class DashboardTests(unittest.TestCase):
         with self.assertRaisesRegex(station.Rejected, "Duplicate"):
             self.console.stage_bundle(job, self.session)
 
+    def customer_fixture(self):
+        import devices
+        ethernet, wifi = "02:00:00:00:00:01", "02:00:00:00:00:02"
+        job = manifest_job(identity=str(self.key), host="192.168.123.164")
+        info = dict(INFO, configured=False, agent_state="inactive", python_version="3.10", server_process=False,
+                    agent_enabled=False, customer_ready=False, customer_staged=False,
+                    wifi=[dict(INFO["wifi"][0], driver="iwlwifi")],
+                    device_id=job["device_id"], identity_source="jetson-serial", hotspot_port_busy=False,
+                    links=[dict(kind="ethernet", mac=ethernet), dict(kind="wifi", mac=wifi)])
+        devices.remember(self.root, job, info)
+        self.enable(patch.object(station, "cable_interface", return_value="en7"))
+        self.neighbors = self.enable(patch.object(devices, "neighbors",
+                                                 return_value={ethernet:[job["host"]], wifi:["10.0.0.2"]}))
+        self.customer_job = job
+        self.customer_request = dict(id=job["device_id"], nodes=["customer-handoff"])
+        self.customer_before = info
+        self.customer_after = dict(info, has_viam=True, agent_version=release.VERSION, staged_hotspot=True,
+                                   agent_enabled=True, customer_ready=True, customer_staged=True)
+        self.customer_report = dict(status="customer-ready", hotspot_test="passed", next_boot="armed",
+                                    unclaimed=True, agent=release.VERSION, ssid=SSID, factory_wifi_guard=False,
+                                    device_id=job["device_id"],
+                                    card_html=card.render(job["model"], job["serial"], SSID, SECRET))
+
+    def test_customer_handoff_uses_pinned_wired_session_and_private_card(self):
+        self.customer_fixture()
+        self.remote.side_effect = [self.customer_before, self.customer_report, self.customer_after]
+        result = self.request("/api/send", self.customer_request)
+        self.assertEqual((result["status"], result["hotspot_test"]), ("customer-ready", "passed"))
+        calls = self.remote.call_args_list
+        self.assertEqual([c.kwargs for c in calls], [{"probe": True, "wired": True}, {"customer": True},
+                                                     {"probe": True, "wired": True}])
+        self.assertTrue(all(c.args[0] == self.customer_job for c in calls))
+        self.assertEqual(calls[1].args[1], self.console.offline)
+        self.remote.side_effect = None
+        self.remote.return_value = self.customer_after
+        state = self.request("/api/devices", {})["devices"][0]["customer"]
+        self.assertEqual((state["status"], state["serial"]), ("customer-ready", result["serial"]))
+        self.assertEqual(self.request("/api/queue", {})["jobs"][0]["status"], "Tested")
+        fields = dict(serial=result["serial"])
+        self.assertEqual(self.request("/api/card", fields, private_card=True)["html"],
+                         self.customer_report["card_html"])
+        for change in (dict(configured=True), dict(server_process=True), dict(agent_enabled=False),
+                       dict(customer_staged=False), dict(customer_ready=False), dict(hotspot_port_busy=True)):
+            with self.subTest(change=change):
+                self.remote.return_value = dict(self.customer_after, **change)
+                self.assertEqual(self.request("/api/devices", {})["devices"][0]["customer"]["status"], "blocked")
+        marker = self.root / "done" / (result["serial"] + ".customer")
+        station.private(marker)
+        self.assertNotIn(SECRET, marker.read_text())
+        marker.write_text("{}")
+        self.remote.return_value = self.customer_after
+        self.assertEqual(self.request("/api/devices", {})["devices"][0]["customer"]["status"], "blocked")
+        self.assertEqual(self.request("/api/queue", {})["jobs"][0]["status"], "Review")
+        self.request("/api/card", fields, status=409)
+
+    def test_customer_refuses_wifi_mixed_nodes_and_ineligible_or_claimed_computers(self):
+        self.customer_fixture()
+        path = "/api/send"
+        self.request(path, dict(self.customer_request, nodes=["agent", "customer-handoff"]), status=409)
+        with patch.object(self.neighbors, "return_value", {"02:00:00:00:00:02":["10.0.0.2"]}):
+            self.request(path, self.customer_request, status=409)
+        self.remote.assert_not_called()
+        for change in (dict(configured=True), dict(configured=None), dict(agent_state="active"),
+                       dict(hotspot_port_busy=True), dict(nm_version="1.22.10"), dict(python_version="3.8"),
+                       dict(server_process=None), dict(wifi=[dict(INFO["wifi"][0], driver="rtl8852bu")]),
+                       dict(has_viam=True, staged_hotspot=True, agent_enabled=True, agent_version=release.VERSION),
+                       dict(has_viam=True, agent_only=True), dict(hostname="unitree-pc1"), dict(pc2_ethernet=False)):
+            with self.subTest(change=change):
+                self.remote.return_value = dict(self.customer_before, **change)
+                self.request(path, self.customer_request, status=409)
+        self.assertTrue(all(c.kwargs == {"probe":True, "wired":True} for c in self.remote.call_args_list))
+        self.assertFalse(app.job_labels(self.root))
+
+    def test_customer_partial_failure_is_held_for_explicit_identical_retry_only(self):
+        self.customer_fixture()
+        for change in (dict(hotspot_test="failed"), dict(next_boot="disabled"), dict(unclaimed=1),
+                       dict(device_id=None), dict(factory_wifi_guard=True),
+                       dict(status="staged"), dict(agent="0.0.1"), dict(card_html="<script>bad</script>")):
+            self.remote.side_effect = [self.customer_before, dict(self.customer_report, **change)]
+            self.request("/api/send", self.customer_request, status=409)
+            self.assertFalse(list((self.root / "cards").iterdir()))
+        for change in (dict(agent_state="active"), dict(agent_enabled=False), dict(customer_ready=False),
+                       dict(configured=True), dict(server_process=None), dict(hotspot_port_busy=True)):
+            self.remote.side_effect = [self.customer_before, self.customer_report, dict(self.customer_after, **change)]
+            self.request("/api/send", self.customer_request, status=409)
+        self.assertFalse(list((self.root / "inbox").iterdir()))
+        self.assertEqual(app.job_labels(self.root)[0]["status"], "Held")
+        self.remote.side_effect = [self.customer_after, self.customer_report, self.customer_after]
+        self.assertEqual(self.request("/api/send", self.customer_request)["status"], "customer-ready")
+
+    def test_customer_recovers_interrupted_publication_only_with_matching_card(self):
+        self.customer_fixture()
+        job = dict(self.customer_job, host="10.0.0.2")
+        station.publish(self.root / "done" / (job["serial"]+".json"), json.dumps(job))
+        station.publish(self.root / "cards" / (job["serial"]+".html"), self.customer_report["card_html"])
+        wrong = card.render(self.customer_job["model"], self.customer_job["serial"], SSID, "X"*18)
+        self.remote.side_effect = [self.customer_after, dict(self.customer_report, card_html=wrong)]
+        self.request("/api/send", self.customer_request, status=409)
+        self.assertEqual(app.job_labels(self.root)[0]["status"], "Staged")
+        self.remote.side_effect = [self.customer_after, self.customer_report, self.customer_after]
+        self.assertEqual(self.request("/api/send", self.customer_request)["status"], "customer-ready")
+
     def test_cable_requires_profile_pin_and_one_fresh_hardware_identity(self):
         path, fields = "/api/cable", {"model": "G1-D"}
         self.request(path, fields, headers={"X-Intake-Session": None}, status=403)

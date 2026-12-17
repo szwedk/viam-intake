@@ -12,7 +12,7 @@ from station import PROFILES, SERIAL
 MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 META = "io.modelcontextprotocol/"
-INFO = {"name": "robostore-intake", "version": "1.2.0"}
+INFO = {"name": "robostore-intake", "version": "1.3.0"}
 CAPABILITIES = {"tools": {"listChanged": False}}
 LIMIT = 65536
 FOLDERS = {"inbox": ".json", "held": ".json", "done": ".json", "cards": ".html"}

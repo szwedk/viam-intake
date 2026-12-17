@@ -1,7 +1,9 @@
 """Check device selection, data protection and the staging boundary without root."""
 import json
 from pathlib import Path
+import stat
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -18,6 +20,41 @@ INFO = dict(arch="x86_64", hostname="unitree-H2-pc2", cpu="Intel(R) Core(TM) i7-
 
 
 class IntakeTests(unittest.TestCase):
+    def test_unprivileged_probe_checks_loaded_gate_and_private_evidence_without_reading_it(self):
+        import customer
+        properties = {"ActiveState": "active", "UnitFileState": "enabled", "DropInPaths": str(customer.GATE)}
+        gate = SimpleNamespace(st_uid=0, st_size=len(customer.GATE_BODY), st_mode=stat.S_IFREG | 0o644)
+        proof = SimpleNamespace(st_uid=0, st_size=120, st_nlink=1, st_mode=stat.S_IFREG | 0o600)
+
+        def run(*args):
+            return {"general": "1.36.6", "status": "wlan0:wifi:connected", "-lntu": "",
+                    "GENERAL.DRIVER": "iwlwifi", "WIFI-PROPERTIES.AP": "yes"}[args[2] if args[-1] == "wlan0" else args[-1]]
+
+        def read(path):
+            self.assertEqual(path, customer.GATE, "No private file contents may be read.")
+            return customer.GATE_BODY
+
+        with patch("intake.platform.system", return_value="Linux"), \
+                patch.object(Path, "is_dir", return_value=True), \
+                patch.object(Path, "is_symlink", return_value=False), \
+                patch.object(Path, "read_text", return_value="Hardware: ARM"), \
+                patch.object(Path, "read_bytes", read), \
+                patch.object(Path, "lstat", lambda p: {customer.GATE:gate, customer.READY:proof}[p]), \
+                patch("intake.prop", side_effect=lambda _, p: properties.get(p, "not-found")), \
+                patch("intake.present", return_value=False), patch("intake.hardware_fields", return_value={}), \
+                patch("intake.device_identity", return_value={}), patch("intake.installed_version", return_value=""), \
+                patch("intake.server_process", return_value=False), patch("intake.run", side_effect=run):
+            probe = intake.inventory()
+            self.assertIs(probe["server_process"], False)
+            self.assertEqual(probe["wifi"][0]["driver"], "iwlwifi")
+            for name in ("customer_staged", "customer_ready", "agent_enabled"):
+                self.assertIs(probe[name], True)
+            proof.st_mode = stat.S_IFLNK | 0o600
+            properties.update(DropInPaths="", UnitFileState="disabled")
+            probe = intake.inventory()
+            for name in ("customer_staged", "customer_ready", "agent_enabled"):
+                self.assertIs(probe[name], False)
+
     def test_probe_differentiates_cloned_jetsons_without_exporting_serial(self):
         machine = b"0123456789abcdef0123456789abcdef\n"
         files = {"machine-id": machine, "model": b"NVIDIA Jetson Orin NX\x00"}
@@ -33,7 +70,7 @@ class IntakeTests(unittest.TestCase):
                 patch.object(Path, "read_bytes", lambda path: files[path.name]), \
                 patch("intake.prop", side_effect=lambda _, p: "active" if p == "ActiveState" else "not-found"), \
                 patch("intake.present", return_value=False), patch("intake.obstacles", return_value=False), \
-                patch("intake.run", side_effect=run):
+                patch("intake.server_process", return_value=False), patch("intake.run", side_effect=run):
             ids = set()
             for serial in (b"1200000000001", b"1200000000002"):
                 files["serial-number"] = serial + b"\0"

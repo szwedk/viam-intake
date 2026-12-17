@@ -136,32 +136,43 @@ def load_bundle(path):
 
 
 def cable_interface(host):
-    """Only allow the shared PC2 address on a directly attached wired subnet."""
+    """Require a direct wired route. A robot can also have a second address over Wi-Fi."""
     def read(*args):
         return subprocess.run(args, capture_output=True, text=True, timeout=6, check=True,
                               env={"LC_ALL": "C", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}).stdout
     try:
+        address, _, scope = host.partition('%')
+        ip = ipaddress.ip_address(address)
+        if (not ip.is_private or ip.is_loopback or ip.is_multicast or ip.is_unspecified
+                or (ip.version == 6 and not link_local(host)) or (ip.version == 4 and '%' in host)):
+            raise ValueError
+        shared = host == "192.168.123.164"
         if sys.platform == "darwin":
-            route = read("/sbin/route", "-n", "get", host)
+            route = read("/sbin/route", "-n", "get", *(["-inet6"] if scope else []), host)
             match = re.search(r"(?m)^\s*interface:\s*(en\d+)\s*$", route)
-            if match and "GATEWAY" not in route:
+            if match and "GATEWAY" not in route and (not scope or scope == match[1]):
                 iface = match[1]
                 ports = read("/usr/sbin/networksetup", "-listallhardwareports")
                 ethernet = re.search(r"(?im)^Hardware Port: [^\n]*(?:Ethernet|\bLAN\b)[^\n]*\nDevice: "
                                      + re.escape(iface) + r"$", ports)
                 state = read("/sbin/ifconfig", iface)
-                if ethernet and "status: active" in state and re.search(r"\binet 192\.168\.123\.\d+ ", state):
+                local = (r"\binet6 fe80:[^ ]+%" + re.escape(iface) + r" " if scope else
+                         r"\binet 192\.168\.123\.\d+ " if shared else r"\binet [\d.]+ ")
+                if ethernet and "status: active" in state and re.search(local, state):
                     return iface
         elif sys.platform == "linux":
-            route = json.loads(read("ip", "-j", "route", "get", host))[0]
+            route = json.loads(read("ip", "-j", "route", "get", address, *(["oif", scope] if scope else [])))[0]
             iface = route["dev"]
             if ("gateway" not in route and re.fullmatch(r"(?:eth|en)[a-zA-Z0-9_.-]{1,13}", iface)
-                    and route.get("prefsrc", "").startswith("192.168.123.")
+                    and (not scope or scope == iface)
+                    and (not shared or route.get("prefsrc", "").startswith("192.168.123."))
                     and not (Path("/sys/class/net")/iface/"wireless").exists()):
                 return iface
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError):
         pass
-    raise Rejected("Connect PC2 directly by Ethernet. Set the adapter to 192.168.123.99/24 with no gateway.")
+    if host == "192.168.123.164":
+        raise Rejected("Connect PC2 directly by Ethernet. Set the adapter to 192.168.123.99/24 with no gateway.")
+    raise Rejected("Connect the development computer directly by Ethernet and refresh.")
 
 
 def trusted_cable_key(host):
@@ -181,8 +192,10 @@ def trusted_cable_key(host):
     raise Rejected("No unique trusted PC2 host key. Verify the key locally or use the direct installer.")
 
 
-def run_remote(job, bundle, *, probe=False, agent_only=False):
-    target_args = ["probe"] if probe else ["agent-only" if agent_only else "install"]
+def run_remote(job, bundle, *, probe=False, agent_only=False, customer=False, wired=False):
+    if sum((probe, agent_only, customer)) > 1:
+        raise Rejected("Choose a single installer operation.")
+    target_args = ["probe" if probe else "agent-only" if agent_only else "customer" if customer else "install"]
     if not probe:
         for name in INSTALL:
             target_args.extend(["--" + name.replace("_", "-"), job[name]])
@@ -191,7 +204,8 @@ def run_remote(job, bundle, *, probe=False, agent_only=False):
     command = [] if probe or job["user"] == "root" else ["/usr/bin/sudo", "-n", "--"]
     command.extend(["/usr/bin/python3", "-I", "-c", RECEIVER, str(len(bundle)),
                     hashlib.sha256(bundle).hexdigest(), *target_args])
-    return _exchange(job, command, bundle, timeout=20 if probe else 420)
+    return _exchange(job, command, bundle, timeout=20 if probe else 420,
+                     wired=wired or customer, ethernet_peer=customer)
 
 
 # Only copies an operator-selected, pinned file. Never execute the payload on receipt.
@@ -261,7 +275,7 @@ def _send_file(job, data, basename, sha256):
     return status
 
 
-def _exchange(job, command, bundle, *, timeout):
+def _exchange(job, command, bundle, *, timeout, wired=False, ethernet_peer=False):
     options = [
         "BatchMode=yes", "IdentitiesOnly=yes", "PreferredAuthentications=publickey",
         "PasswordAuthentication=no", "KbdInteractiveAuthentication=no",
@@ -271,7 +285,7 @@ def _exchange(job, command, bundle, *, timeout):
         "CheckHostIP=no", "ForwardAgent=no", "ClearAllForwardings=yes",
         "ControlMaster=no", "ConnectTimeout=8", "ConnectionAttempts=1",
     ]
-    if job["host"] == "192.168.123.164":
+    if wired or ethernet_peer or job["host"] == "192.168.123.164":
         options.append("BindInterface=" + cable_interface(job["host"]))
     # Use a fresh private working directory so path expansion cannot affect the pin.
     with tempfile.TemporaryDirectory(prefix="viam-pin-") as work:
@@ -279,7 +293,12 @@ def _exchange(job, command, bundle, *, timeout):
         ssh = ["/usr/bin/ssh", "-F", "/dev/null", "-T", "-i", job["identity"]]
         for option in options:
             ssh.extend(["-o", option])
-        ssh.extend(["-l", job["user"], "--", job["host"], shlex.join(command)])
+        remote = shlex.join(command)
+        if ethernet_peer:
+            # Expand the sshd-provided peer in the remote shell before sudo filters its environment.
+            # An empty or invalid peer is refused by the installer.
+            remote += ' --ethernet-peer="${SSH_CONNECTION%% *}"'
+        ssh.extend(["-l", job["user"], "--", job["host"], remote])
         try:
             result = subprocess.run(ssh, cwd=work, input=bundle, capture_output=True,
                                     env={**os.environ, "LC_ALL": "C"}, timeout=timeout)
@@ -351,6 +370,108 @@ def validated_card(job, body, ssid=None):
     if regenerated != body:
         raise Rejected("card integrity check failed, verify the robot locally")
     return regenerated
+
+
+def _saved_handoff(root, job):
+    """Validate any previous handoff before reusing its exact reservation and card."""
+    name = job["serial"]
+    paths = [root / folder / (name + ".json") for folder in ("done", "held", "inbox")]
+    done, _, inbox = paths
+    existing = [path for path in paths if os.path.lexists(path)]
+    card = root / "cards" / (name + ".html")
+    marker = done.with_suffix(".customer")
+    if not existing and not os.path.lexists(card) and not os.path.lexists(marker):
+        return None, None
+    if len(existing) != 1 or existing[0] == inbox:
+        raise Rejected("Check the existing approval and handoff records for this serial.")
+    path = existing[0]
+    private(path)
+    if path.stat().st_size > 16384:
+        raise Rejected("Oversized handoff record.")
+    previous = validate(json.loads(path.read_bytes()))
+    # The paired device can be reached via a different address since the original staging.
+    if dict(previous, host=job["host"]) != job:
+        raise Rejected("Existing handoff belongs to a different approval.")
+    body = None
+    if os.path.lexists(card):
+        private(card)
+        if card.stat().st_size > 131072:
+            raise Rejected("Oversized setup card.")
+        body = card.read_text()
+        # A matching confirmation already covers the originally validated page bytes.
+        # Re-render only on resumption without a marker or when opening a card.
+        if not os.path.lexists(marker):
+            validated_card(job, body)
+    if path == done and not body:
+        raise Rejected("Check the missing setup card before retrying.")
+    if os.path.lexists(marker):
+        private(marker)
+        if path != done or marker.stat().st_size > 1024 or marker.read_text() != _confirmation(path, body):
+            raise Rejected("Customer verification no longer matches this card and approval.")
+    return path, body
+
+
+def _confirmation(path, body):
+    from release import VERSION
+    return json.dumps(dict(status="customer-ready", hotspot_test="passed", next_boot="armed",
+                           unclaimed=True, agent=VERSION, receipt=hashlib.sha256(path.read_bytes()).hexdigest(),
+                           card=hashlib.sha256(body.encode()).hexdigest()), sort_keys=True) + "\n"
+
+
+def customer_reservation(root, job, *, staged):
+    path, body = _saved_handoff(root, job)
+    if not staged and body:
+        raise Rejected("This computer no longer matches its previous installation. Review the existing card.")
+    return path
+
+
+def confirmed_customer(root, job):
+    marker = root / "done" / (job["serial"] + ".customer")
+    if not os.path.lexists(marker):
+        return False
+    _saved_handoff(root, job)
+    return True
+
+
+def customer_job(root, path, job, bundle, online, before):
+    """Only a verified private card and a second wired probe can complete the handoff."""
+    from release import VERSION
+    import intake
+    previous, body = _saved_handoff(root, job)
+    if previous != path:
+        raise Rejected("The handoff reservation changed.")
+    _card_renderer()
+    report = run_remote(job, bundle, customer=True)
+    if (report.get("status") != "customer-ready" or report.get("hotspot_test") != "passed"
+            or report.get("next_boot") != "armed" or report.get("unclaimed") is not True
+            or report.get("agent") != VERSION or not isinstance(report.get("ssid"), str)
+            or report.get("factory_wifi_guard") is not False or report.get("device_id") != job["device_id"]):
+        raise Rejected("The installer did not confirm an unclaimed, tested hotspot for the next boot.")
+    page = validated_card(job, report.get("card_html"), report["ssid"])
+    if body and page != body:
+        raise Rejected("The setup card changed. Check the existing installation.")
+    after = run_remote(job, online, probe=True, wired=True)
+    adapter = intake.validate(job, after)
+    previous_adapter = intake.validate(job, before)
+    if (after.get("configured") is not False or after.get("has_viam") is not True
+            or after.get("agent_state") != "inactive" or after.get("agent_version") != VERSION
+            or after.get("staged_hotspot") is not True or after.get("server_process") is not False
+            or after.get("agent_enabled") is not True or after.get("hotspot_port_busy") is not False
+            or after.get("customer_staged") is not True or after.get("customer_ready") is not True
+            or adapter.get("driver") != previous_adapter.get("driver")
+            or any(after.get(k) != before.get(k) for k in ("identity_source", "arch"))):
+        raise Rejected("The final Ethernet check could not confirm the unclaimed installation.")
+    if not body:
+        publish(root / "cards" / (job["serial"] + ".html"), page)
+    done = root / "done" / path.name
+    if path != done:
+        path.rename(done)
+    marker = done.with_suffix(".customer")
+    if not os.path.lexists(marker):
+        publish(marker, _confirmation(done, page))
+    if not confirmed_customer(root, job):
+        raise Rejected("The station could not confirm this setup card.")
+    return "customer-ready"
 
 
 def take_job(root, path, bundle):
